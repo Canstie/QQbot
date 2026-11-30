@@ -565,7 +565,7 @@ class WeizhuRenderer:
         draw = ImageDraw.Draw(img)
         values = [value for _, value in points if value is not None]
         average = sum(values) / len(values) if values else None
-        self._header(img, draw, f"盟约叠层 · {mode} · 最近 {len(points)} 场", self.season_label())
+        self._header(img, draw, f"盟约叠层 · {mode} · 最近 {len(points)} 场激活对局", self.season_label())
         draw.rounded_rectangle((40, 190, 1160, 512), 12, fill=PANEL, outline=BORDER)
         title = cut(draw, name, font(26, True), 550)
         draw.text((65, 206), title, font=font(26, True), fill=TEXT)
@@ -602,7 +602,7 @@ class WeizhuRenderer:
             draw.text((x, y - 10), str(value), anchor="mb", font=font(17, True), fill=TEXT)
             previous = (x, y)
 
-        draw.text((65, 474), "旧 → 新 · # 为赛季对局序号 · 虚线为均值 · — 未激活或无层数",
+        draw.text((65, 474), "旧 → 新 · # 为赛季对局序号 · 虚线为均值 · — 激活时未记录层数",
                   font=font(16), fill=DIM)
         self._footer(draw, img, 523)
         return _png(img)

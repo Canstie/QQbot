@@ -316,6 +316,29 @@ async def test_history_filter_trend_and_season_summary(svc, monkeypatch):
     assert "3 局 · 最高 90 · 平均 65.0" in drawn
 
 
+@pytest.mark.asyncio
+async def test_trend_takes_ten_after_filtering_activated_records(svc, monkeypatch):
+    svc.store.save(bound())
+    bond_id = "siracusaShip"
+    resource = {**SEASON, "bonds": [{"bondId": bond_id, "name": "叙拉古"}]}
+    svc.client.get_garrison_resource = AsyncMock(return_value=resource)
+    svc.client.get_garrison_history = AsyncMock(return_value=[
+        {
+            "gameEndTs": time,
+            "modeDifficulty": "FAST" if time == 23 else "ABYSS",
+            "bondInfo": [{"bondId": bond_id, "activate": bool(time % 2), "layer": 200 - time}],
+        }
+        for time in range(1, 26)
+    ])
+    render = Mock(return_value=b"trend-png")
+    monkeypatch.setattr(svc, "_render", render)
+
+    await svc.handle(GROUP, "趋势 叙拉古 终极")
+
+    points = [(26 - time, 200 - time) for time in (*range(5, 22, 2), 25)]
+    render.assert_called_once_with("趋势", resource, "叙拉古", "终极", points)
+
+
 def test_read_equipment_distinguishes_empty_and_unavailable():
     nested = {"equips": [], "chessInfo": {"equipmentIds": [42, {"equipId": 42}, {"itemName": "测试装备"}]}}
     assert read_equipment(nested) == [Equipment("42", ""), Equipment("42", ""), Equipment("", "测试装备")]

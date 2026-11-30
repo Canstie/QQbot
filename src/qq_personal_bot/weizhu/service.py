@@ -24,7 +24,7 @@ HELP = (
     "/卫戍 绑定 · 在当前会话获取森空岛登录二维码\n"
     "/卫戍 查询 · 本赛季统计\n"
     "/卫戍 战绩 [场数] [模式] [结果] · 最近战绩，默认 10 场\n"
-    "/卫戍 趋势 [盟约] [模式] · 最近 10 场叠层，如 /卫戍 趋势 灵巧 终极\n"
+    "/卫戍 趋势 [盟约] [模式] · 最近 10 场激活该盟约的对局，如 /卫戍 趋势 叙拉古 终极\n"
     f"{FILTER_HELP}\n"
     "/卫戍 对局 [序号] · 单局详情，1 为最近一局\n"
     "/卫戍 推送 开/关 · 在当前会话订阅新战报\n"
@@ -343,7 +343,14 @@ class WeizhuService:
             bond_id = next((bid for bid, label in candidates.items() if name in ("", bid, label)), None)
             if bond_id is None:
                 return "该范围内可查的盟约：" + "、".join(candidates.values()), None
-            points = [(index, active_layers(record).get(bond_id)) for index, record in reversed(games[:10])]
+            points = []
+            for index, record in games:
+                layers = active_layers(record)
+                if bond_id in layers:
+                    points.append((index, layers[bond_id]))
+                    if len(points) == 10:
+                        break
+            points.reverse()
             args = (candidates[bond_id], mode, points)
         else:
             args = (await self._player(binding), records)
