@@ -15,9 +15,12 @@ weizhu = on_command("卫戍", force_whitespace=True, priority=6, block=True)
 
 def _chat(event: MessageEvent) -> Chat | None:
     if isinstance(event, GroupMessageEvent):
-        if any(
+        original = event.original_message
+        # The adapter can strip replies and mentions before command matching.
+        direct = original and original[0].is_text() and str(original[0]).split(maxsplit=1)[:1] == ["/卫戍"]
+        if direct or any(
             s.type == "at" and str(s.data.get("qq")) == str(event.self_id)
-            for s in event.original_message
+            for s in original
         ):
             return Chat(event.self_id, event.user_id, group_id=event.group_id)
     elif event.message_type == "private":

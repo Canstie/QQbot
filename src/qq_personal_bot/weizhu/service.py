@@ -20,7 +20,7 @@ from .store import Binding, Chat, WeizhuStore
 
 log = logging.getLogger(__name__)
 HELP = (
-    "卫戍协议助手（群内请先 @机器人）\n"
+    "卫戍协议助手（群内可直接发送指令）\n"
     "/卫戍 绑定 · 在当前会话获取森空岛登录二维码\n"
     "/卫戍 查询 · 本赛季统计\n"
     "/卫戍 战绩 [场数] [模式] [结果] · 最近战绩，默认 10 场\n"
@@ -116,7 +116,7 @@ class WeizhuService:
 
     async def _command(self, chat: Chat, command: str, args: list[str]):
         if chat.temporary_group and command not in {"帮助", "绑定", "解绑"}:
-            return "临时私聊支持绑定、解绑和帮助。请在群内 @机器人 查询战绩或设置推送。", None
+            return "临时私聊支持绑定、解绑和帮助。请在群内发送 /卫戍 战绩 或 /卫戍 推送 开。", None
         if command == "帮助":
             return HELP, None
         if command in {"查", "查统计", "用户"}:

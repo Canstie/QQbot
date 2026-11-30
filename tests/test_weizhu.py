@@ -14,6 +14,7 @@ from nonebot.adapters.onebot.v11 import (
     MessageSegment,
     PrivateMessageEvent,
 )
+from nonebot.rule import TrieRule
 from PIL import Image, ImageDraw
 
 from qq_personal_bot.help_card import build_help_sections
@@ -87,7 +88,8 @@ def svc(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_group_qr_through_onebot_and_skland(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mention_bot", [False, True], ids=["direct", "mention"])
+async def test_group_qr_through_onebot_and_skland(tmp_path, monkeypatch, mention_bot):
     seen = []
 
     def upstream(request):
@@ -143,11 +145,15 @@ async def test_group_qr_through_onebot_and_skland(tmp_path, monkeypatch):
         plugin._allowed,
     )
     monkeypatch.setattr(plugin, "_service", lambda: obj)
-    incoming = event_for(MessageSegment.at("10") + " /卫戍 绑定")
+    incoming = event_for(MessageSegment.at("10") + " /卫戍 绑定" if mention_bot else Message("/卫戍 绑定"))
     # The adapter strips the leading mention before command dispatch.
     incoming.message = Message("/卫戍 绑定")
-    await plugin.handle(incoming, Message("绑定"))
+    state = {}
+    TrieRule.get_value(bot, incoming, state)
+    assert await plugin.weizhu.check_rule(bot, incoming, state)
+    await plugin.weizhu().run(bot, incoming, state)
     await obj.pending[GROUP.owner]
+    engine.rate_limiter.allow.assert_called_once_with(GROUP.group_id, GROUP.user_id)
     assert len(seen) == 7
     assert bot.send_group_msg.await_count == 2
     qr, result = [call.kwargs for call in bot.send_group_msg.await_args_list]
@@ -163,8 +169,11 @@ async def test_group_qr_through_onebot_and_skland(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_mentions_policy_and_temporary_group_routing(monkeypatch):
+    assert plugin._chat(event_for(Message("/卫戍 查询"))) == GROUP
     for msg in (
-        Message("/卫戍 查询"),
+        Message("今天聊聊 /卫戍 查询"),
+        Message("/卫戍查询"),
+        MessageSegment.at("22") + "/卫戍 查询",
         MessageSegment.at("all") + "/卫戍 查询",
         MessageSegment.reply(42) + "/卫戍 查询",
     ):
