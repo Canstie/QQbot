@@ -16,6 +16,7 @@ SITE = "https://zxhyczx.github.io/huoshui-scraper/"
 CACHE_PATH = Path("data/huoshui-teachers.json")
 CHECK_INTERVAL = 3600
 QUERY_TIMEOUT = 25.0
+REFRESH_TIMEOUT = 300.0
 RETRY_DELAY = 0.25
 _RETRY_STATUSES = {408, 500, 502, 503, 504}
 FAILURE = "教师查询失败，请稍后再试"
@@ -199,7 +200,7 @@ class _Mirror:
 
     async def _refresh(self) -> None:
         try:
-            async with asyncio.timeout(120):
+            async with asyncio.timeout(REFRESH_TIMEOUT):
                 stats = json.loads(await _download(self.client, "stats"))
                 version = _version(stats)
                 if version != self.version:
