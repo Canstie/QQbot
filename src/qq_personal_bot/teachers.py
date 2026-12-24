@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import tempfile
+import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -21,6 +22,7 @@ RETRY_DELAY = 0.25
 _RETRY_STATUSES = {408, 500, 502, 503, 504}
 FAILURE = "教师查询失败，请稍后再试"
 USAGE = "用法：~查老师 <姓名> [课程]，例如 ~查老师 吴晓 或 ~查老师 龙 模拟电子技术"
+COURSE_USAGE = "用法：~查课程 <课程名>，例如 ~查课程 高等数学"
 SEPARATOR = "━━━━━━━━━━━━━━━"
 
 
@@ -32,11 +34,29 @@ def parse_teacher_command(message: str) -> tuple[str, str] | None:
     return (args[0], args[1].strip() if len(args) > 1 else "") if args else ("", "")
 
 
+def parse_course_command(message: str) -> str | None:
+    parts = message.strip().split(maxsplit=1)
+    if not parts or parts[0] != "查课程":
+        return None
+    return parts[1] if len(parts) > 1 else ""
+
+
+def _course_key(title: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", title).split()).casefold()
+
+
+@dataclass(frozen=True)
+class Course:
+    title: str
+    count: int
+    score: float
+
+
 @dataclass
 class Teacher:
     name: str
     dept: str
-    courses: list[str] = field(default_factory=list)
+    courses: list[Course] = field(default_factory=list)
     count: int = 0
     totals: dict[str, float] = field(default_factory=dict)
     comments: list[tuple[str, str, float, str]] = field(default_factory=list)
@@ -97,7 +117,7 @@ def _build_catalog(stats: dict, courses: list, reviews: list) -> list[Teacher]:
         teacher = teachers.setdefault(uid, Teacher(name, row.get("dept", "")))
         if teacher.name != name:
             raise ValueError("inconsistent teacher ID")
-        teacher.courses.append(title)
+        teacher.courses.append(Course(title, count, _rating(row["r0"]) if count else 0))
         teacher.count += count
         if count:
             for key in ("r0", "r1", "r3"):
@@ -129,10 +149,10 @@ def _build_catalog(stats: dict, courses: list, reviews: list) -> list[Teacher]:
 
 
 def _search(catalog: list[Teacher], name: str, course: str) -> list[str]:
-    keyword = "".join(course.split()).casefold()
+    keyword = _course_key(course)
     matches = [
         teacher for teacher in catalog if name.casefold() in teacher.name.casefold()
-        and (not keyword or any(keyword in "".join(t.split()).casefold() for t in teacher.courses))
+        and (not keyword or any(keyword in _course_key(c.title) for c in teacher.courses))
     ]
     if not matches:
         return ["当前老师没有数据"]
@@ -145,6 +165,25 @@ def _search(catalog: list[Teacher], name: str, course: str) -> list[str]:
             + ("\n还有更多结果未列出。" if len(matches) > 24 else "")
         ]
     return [teacher.message(course) for teacher in matches]
+
+
+def _search_courses(catalog: list[Teacher], course: str) -> list[str]:
+    keyword = _course_key(course)
+    if not keyword:
+        return [COURSE_USAGE]
+    results = []
+    for teacher in catalog:
+        matches = [c for c in teacher.courses if keyword in _course_key(c.title)]
+        if not matches:
+            continue
+        matches.sort(key=lambda c: c.count, reverse=True)
+        lines = [f"{teacher.name}（{teacher.dept or '院系未知'}）"]
+        for item in matches:
+            rating = f"{item.score:.1f}/5 · {item.count}条评价" if item.count else "暂无评价"
+            lines.append(f"《{item.title}》 {rating}")
+        results.append((sum(c.count for c in matches), "\n".join(lines)))
+    results.sort(key=lambda row: row[0], reverse=True)
+    return [text for _, text in results] or ["没有找到匹配的课程，请换个关键词试试。"]
 
 
 async def _download(client: httpx.AsyncClient, dataset: str, version: str = "") -> bytes:
@@ -248,15 +287,26 @@ async def close_teacher_client() -> None:
         await mirror.client.aclose()
 
 
-async def query_teachers(name: str, course: str = "") -> list[str]:
-    if not name:
-        return [USAGE]
+async def _get_catalog() -> list[Teacher]:
     loop = asyncio.get_running_loop()
     if loop not in _mirrors:
         _mirrors[loop] = _Mirror()
     try:
         async with asyncio.timeout(QUERY_TIMEOUT):
-            catalog = await _mirrors[loop].get()
+            return await _mirrors[loop].get()
     except TimeoutError:
-        return [FAILURE]
+        return []
+
+
+async def query_teachers(name: str, course: str = "") -> list[str]:
+    if not name:
+        return [USAGE]
+    catalog = await _get_catalog()
     return _search(catalog, name, course) if catalog else [FAILURE]
+
+
+async def query_courses(course: str) -> list[str]:
+    if not course.strip():
+        return [COURSE_USAGE]
+    catalog = await _get_catalog()
+    return _search_courses(catalog, course) if catalog else ["课程查询失败，请稍后再试"]

@@ -67,6 +67,30 @@ def test_parse(text, expected):
 
 
 @pytest.mark.asyncio
+async def test_course_search_groups_by_teacher_and_rates_only_matched_courses(monkeypatch):
+    data = dataset([
+        course("1:1", title="高等数学Ⅰ", count=1, score=4),
+        course("2:1", title="高等数学Ⅱ"),
+        course("3:1", title="程序设计", count=1, score=1),
+        course("1:2", title="高等数学Ⅰ", dept="数学", count=2, score=5),
+        course("4:3", name="其他老师", title="化学"),
+    ], [review(1), review(2, "3:1"), review(3, "1:2"), review(4, "1:2")])
+    requests = install_client(monkeypatch, data)
+    assert teachers.parse_course_command("查课程表") is None
+    assert teachers.parse_course_command("查课程  高等 数学 ") == "高等 数学"
+    assert await teachers.query_courses("") == [teachers.COURSE_USAGE]
+    assert not requests
+    first, second = await teachers.query_courses("高等 数学")
+    assert "吴晓（数学）" in first and "5.0/5 · 2条评价" in first
+    assert "吴晓（计算机）" in second and "4.0/5 · 1条评价" in second
+    assert "《高等数学Ⅱ》 暂无评价" in second and "程序设计" not in second
+    assert await teachers.query_courses("高等数学ii") == ["吴晓（计算机）\n《高等数学Ⅱ》 暂无评价"]
+    assert "没有找到" in (await teachers.query_courses("不存在"))[0]
+    assert len(await teachers.query_teachers("吴晓")) == 2
+    assert sum(requests.values()) == 3
+
+
+@pytest.mark.asyncio
 async def test_weighted_teacher_scores_latest_comments_and_course_filter(monkeypatch):
     data = dataset([
         course("1:1", title="基础", count=4, score=4),

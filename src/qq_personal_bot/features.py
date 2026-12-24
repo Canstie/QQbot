@@ -27,7 +27,7 @@ STATIC_FEATURES: tuple[FeatureDefinition, ...] = (
     FeatureDefinition("cards.xiaoheihe", "卡片解析", "小黑盒卡片", "提取小黑盒分享中的图片。"),
     FeatureDefinition("cards.twitter", "卡片解析", "推特图片解析", "通过显式代理解析 X/Twitter 推文并发送全部图片。"),
     FeatureDefinition("replies.fixed", "消息回复", "固定回复", "使用 replies.json 中的回复规则。"),
-    FeatureDefinition("teacher.lookup", "消息回复", "查老师", "查询教师评分和评价。"),
+    FeatureDefinition("teacher.lookup", "消息回复", "查老师 / 查课程", "查询教师评价或按课程查授课教师和评分。"),
     FeatureDefinition("gallery.random", "图片功能", "随机图库", "响应涩图命令并发送轮换图片。"),
     FeatureDefinition(
         "activity.record",

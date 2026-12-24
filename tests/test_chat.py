@@ -447,6 +447,74 @@ async def test_teacher_command_policy_and_plain_text(monkeypatch, reason, explic
     lua.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 3, 4, 151])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_course_command_delivery(monkeypatch, count, explicit):
+    event = SimpleNamespace(group_id=123, segments=(), is_at_bot=False)
+    decision = PolicyDecision(True, "ok", handler="default", normalized_message="查课程 高等 数学")
+    monkeypatch.setattr(chat, "onebot_to_internal", lambda event, self_id: event)
+    monkeypatch.setattr(chat, "_record_group_activity", lambda *a, **kw: None)
+    monkeypatch.setattr(chat, "pending_lua_command", lambda event: None)
+    monkeypatch.setattr(chat, "handle_custom_flow", lambda event: None)
+    monkeypatch.setattr(chat, "get_policy_engine", lambda: SimpleNamespace(
+        evaluate=lambda *a, **kw: decision,
+    ))
+    monkeypatch.setattr(chat, "get_store", lambda: SimpleNamespace(
+        is_feature_enabled=lambda key: key == "teacher.lookup",
+    ))
+    results = [f"教师{i} [CQ:at,qq=all]" for i in range(count)]
+    query = AsyncMock(return_value=results)
+    monkeypatch.setattr(chat, "query_courses", query)
+    bot = SimpleNamespace(self_id=456, call_api=AsyncMock(), send_group_msg=AsyncMock())
+    matcher = SimpleNamespace(send=AsyncMock())
+    await chat._handle_onebot_message(matcher, bot, event, explicit_group_send=explicit)
+    query.assert_awaited_once_with("高等 数学")
+    if count <= 3:
+        bot.call_api.assert_not_awaited()
+        replies = ([call.kwargs["message"] for call in bot.send_group_msg.call_args_list]
+                   if explicit else [call.args[0] for call in matcher.send.call_args_list])
+        assert [reply.data["text"] for reply in replies] == results
+        return
+    matcher.send.assert_not_awaited()
+    bot.send_group_msg.assert_not_awaited()
+    bot.call_api.assert_awaited_once()
+    call = bot.call_api.await_args
+    assert call.args == ("send_group_forward_msg",) and call.kwargs["group_id"] == 123
+    nodes = call.kwargs["messages"]
+    assert 1 <= len(nodes) <= 100
+    texts = []
+    for node in nodes:
+        assert node["type"] == "node" and node["data"]["user_id"] == "456"
+        segment, = node["data"]["content"]
+        assert segment["type"] == "text"
+        texts.extend(segment["data"]["text"].split("\n\n"))
+    assert f"共{count}位教师" in texts[0] and texts[1:] == results
+
+
+@pytest.mark.asyncio
+async def test_course_switch_and_single_failure_notice(monkeypatch):
+    event = SimpleNamespace(group_id=123)
+    decision = PolicyDecision(True, "ok", handler="default", normalized_message="查课程 数学")
+    query = AsyncMock(return_value=["教师"] * 4)
+    monkeypatch.setattr(chat, "query_courses", query)
+    enabled = False
+    monkeypatch.setattr(chat, "get_store", lambda: SimpleNamespace(
+        is_feature_enabled=lambda key: enabled,
+    ))
+    bot = SimpleNamespace(self_id=456, call_api=AsyncMock(side_effect=TimeoutError))
+    matcher = SimpleNamespace(send=AsyncMock())
+    ctx = chat.DispatchContext(matcher, bot, event, event, False, None, decision)
+    assert await chat._handle_teacher_lookup(ctx)
+    query.assert_not_awaited()
+    matcher.send.assert_not_awaited()
+    enabled = True
+    assert await chat._handle_teacher_lookup(ctx)
+    bot.call_api.assert_awaited_once()
+    matcher.send.assert_awaited_once()
+    assert "聊天记录发送失败" in matcher.send.await_args.args[0].data["text"]
+
+
 def test_recent_bot_output_event_is_ignored():
     chat._recent_bot_outputs.clear()
     original = make_event(raw_message="~抽群老婆")

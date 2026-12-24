@@ -16,6 +16,7 @@ from nonebot.adapters.onebot.v11 import (
     Message,
     MessageSegment,
 )
+from nonebot.exception import AdapterException
 
 from qq_personal_bot.activity import (
     GroupActivityRecord,
@@ -77,7 +78,12 @@ from qq_personal_bot.runtime import (
     get_store,
     get_turtle_soup_service,
 )
-from qq_personal_bot.teachers import parse_teacher_command, query_teachers
+from qq_personal_bot.teachers import (
+    parse_course_command,
+    parse_teacher_command,
+    query_courses,
+    query_teachers,
+)
 from qq_personal_bot.turtle_soup import GAME_CONTEXT
 from qq_personal_bot.twitter import (
     CachedTwitterImages,
@@ -883,6 +889,21 @@ async def _handle_group_digest(context: DispatchContext) -> bool:
     return False
 
 
+def _course_forward_nodes(course: str, results: list[str], self_id: str) -> list[dict]:
+    # Keep a broad keyword search in one record of at most 100 nodes.
+    size = (len(results) + 99) // 100
+    nodes = []
+    for start in range(0, len(results), size):
+        text = "\n\n".join(results[start:start + size])
+        if start == 0:
+            text = f"📚 {course} · 共{len(results)}位教师\n\n{text}"
+        nodes.append({"type": "node", "data": {
+            "user_id": self_id, "nickname": "课程查询",
+            "content": [{"type": "text", "data": {"text": text}}],
+        }})
+    return nodes
+
+
 async def _handle_teacher_lookup(context: DispatchContext) -> bool:
     matcher = context.matcher
     bot = context.bot
@@ -890,26 +911,37 @@ async def _handle_teacher_lookup(context: DispatchContext) -> bool:
     explicit_group_send = context.explicit_group_send
     decision = context.decision
 
-    teacher_args = (
-        parse_teacher_command(decision.normalized_message)
-        if decision.handler == "default"
-        else None
-    )
-    if teacher_args is not None:
-        if not get_store().is_feature_enabled("teacher.lookup"):
-            return True
-        with latency_phase("teacher"):
-            teacher_results = await query_teachers(*teacher_args)
-        for text in teacher_results:
-            await _send_response(
-                matcher,
-                bot,
-                event,
-                MessageSegment.text(text),
-                explicit_group_send=explicit_group_send,
-            )
+    if decision.handler != "default":
+        return False
+    teacher_args = parse_teacher_command(decision.normalized_message)
+    course = parse_course_command(decision.normalized_message)
+    if teacher_args is None and course is None:
+        return False
+    if not get_store().is_feature_enabled("teacher.lookup"):
         return True
-    return False
+    with latency_phase("teacher"):
+        if teacher_args is not None:
+            results = await query_teachers(*teacher_args)
+        else:
+            results = await query_courses(course)
+    if course is not None and len(results) > 3:
+        try:
+            with latency_phase("send"):
+                await bot.call_api(
+                    "send_group_forward_msg",
+                    group_id=int(context.internal_event.group_id),
+                    messages=_course_forward_nodes(course, results, str(bot.self_id)),
+                    _timeout=60,
+                )
+            return True
+        except (AdapterException, TimeoutError) as exc:
+            logger.warning(f"Course forward failed: {type(exc).__name__}")
+            results = ["课程聊天记录发送失败，请稍后重试或输入更具体的课程名。"]
+    for text in results:
+        await _send_response(
+            matcher, bot, event, MessageSegment.text(text), explicit_group_send=explicit_group_send,
+        )
+    return True
 
 
 async def _handle_lua_command(context: DispatchContext) -> bool:
