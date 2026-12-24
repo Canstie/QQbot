@@ -463,7 +463,10 @@ async def test_course_command_delivery(monkeypatch, count, explicit):
     monkeypatch.setattr(chat, "get_store", lambda: SimpleNamespace(
         is_feature_enabled=lambda key: key == "teacher.lookup",
     ))
-    results = [f"教师{i} [CQ:at,qq=all]" for i in range(count)]
+    results = [
+        f"教师{i}\n《高等数学》\n• 4.0分 “[CQ:at,qq=all]{'评' * (120 if i < 40 else 5)}”"
+        for i in range(count)
+    ]
     query = AsyncMock(return_value=results)
     monkeypatch.setattr(chat, "query_courses", query)
     bot = SimpleNamespace(self_id=456, call_api=AsyncMock(), send_group_msg=AsyncMock())
@@ -483,6 +486,8 @@ async def test_course_command_delivery(monkeypatch, count, explicit):
     assert call.args == ("send_group_forward_msg",) and call.kwargs["group_id"] == 123
     nodes = call.kwargs["messages"]
     assert 1 <= len(nodes) <= 100
+    if count == 151:
+        assert max(len(n["data"]["content"][0]["data"]["text"]) for n in nodes) < 300
     texts = []
     for node in nodes:
         assert node["type"] == "node" and node["data"]["user_id"] == "456"

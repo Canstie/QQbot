@@ -890,17 +890,27 @@ async def _handle_group_digest(context: DispatchContext) -> bool:
 
 
 def _course_forward_nodes(course: str, results: list[str], self_id: str) -> list[dict]:
-    # Keep a broad keyword search in one record of at most 100 nodes.
-    size = (len(results) + 99) // 100
+    # Keep each teacher together. Balance broad searches by text length across 100 nodes.
+    remaining = sum(len(row) for row in results)
     nodes = []
-    for start in range(0, len(results), size):
-        text = "\n\n".join(results[start:start + size])
-        if start == 0:
+    start = 0
+    while start < len(results):
+        slots = 100 - len(nodes)
+        target = remaining / slots
+        end = start + 1
+        length = len(results[start])
+        while len(results) - end >= slots and length + len(results[end]) / 2 <= target:
+            length += len(results[end])
+            end += 1
+        text = "\n\n".join(results[start:end])
+        if not start:
             text = f"📚 {course} · 共{len(results)}位教师\n\n{text}"
         nodes.append({"type": "node", "data": {
             "user_id": self_id, "nickname": "课程查询",
             "content": [{"type": "text", "data": {"text": text}}],
         }})
+        remaining -= length
+        start = end
     return nodes
 
 

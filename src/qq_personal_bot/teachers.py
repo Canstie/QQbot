@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import tempfile
 import unicodedata
 from contextlib import suppress
@@ -23,6 +24,8 @@ _RETRY_STATUSES = {408, 500, 502, 503, 504}
 FAILURE = "教师查询失败，请稍后再试"
 USAGE = "用法：~查老师 <姓名> [课程]，例如 ~查老师 吴晓 或 ~查老师 龙 模拟电子技术"
 COURSE_USAGE = "用法：~查课程 <课程名>，例如 ~查课程 高等数学"
+COURSE_COMMENT_LIMIT = 2
+COURSE_COMMENT_LENGTH = 120
 SEPARATOR = "━━━━━━━━━━━━━━━"
 
 
@@ -45,11 +48,30 @@ def _course_key(title: str) -> str:
     return "".join(unicodedata.normalize("NFKC", title).split()).casefold()
 
 
-@dataclass(frozen=True)
+def _course_pattern(keyword: str) -> re.Pattern[str]:
+    # NFKC maps Ⅰ/Ⅱ to i/ii. Keep a requested volume from matching later volumes.
+    suffix = "(?![ivx])" if keyword.endswith(("i", "v", "x")) else ""
+    return re.compile(re.escape(keyword) + suffix)
+
+
+@dataclass
 class Course:
     title: str
     count: int
     score: float
+    comments: list[tuple[str, float, str]] = field(default_factory=list)
+
+    def message(self) -> str:
+        rating = f"{self.score:.1f}/5 · {self.count}条评价" if self.count else "暂无评价"
+        lines = [f"《{self.title}》 {rating}"]
+        for date, score, text in self.comments:
+            excerpt = " ".join(text.split())
+            if len(excerpt) > COURSE_COMMENT_LENGTH:
+                excerpt = excerpt[:COURSE_COMMENT_LENGTH] + "…"
+            lines.append(f"• {date[:10]} · {score:.1f}分 “{excerpt}”")
+        if self.count and not self.comments:
+            lines.append("暂无文字评论")
+        return "\n".join(lines)
 
 
 @dataclass
@@ -104,7 +126,7 @@ def _build_catalog(stats: dict, courses: list, reviews: list) -> list[Teacher]:
             or len(reviews) != stats["totalReviews"]):
         raise ValueError("incomplete Huoshui dataset")
     teachers: dict[str, Teacher] = {}
-    by_course: dict[str, tuple[Teacher, str]] = {}
+    by_course: dict[str, tuple[Teacher, Course]] = {}
     remaining = {}
     for row in courses:
         # Huoshui's course key is <course ID>:<teacher ID>. Names are not unique.
@@ -117,18 +139,19 @@ def _build_catalog(stats: dict, courses: list, reviews: list) -> list[Teacher]:
         teacher = teachers.setdefault(uid, Teacher(name, row.get("dept", "")))
         if teacher.name != name:
             raise ValueError("inconsistent teacher ID")
-        teacher.courses.append(Course(title, count, _rating(row["r0"]) if count else 0))
+        course = Course(title, count, _rating(row["r0"]) if count else 0)
+        teacher.courses.append(course)
         teacher.count += count
         if count:
             for key in ("r0", "r1", "r3"):
                 teacher.totals[key] = teacher.totals.get(key, 0) + _rating(row[key]) * count
-        by_course[cid] = teacher, title
+        by_course[cid] = teacher, course
         remaining[cid] = count
 
     seen = set()
     for row in reviews:
         cid = row["cid"]
-        teacher, title = by_course[cid]
+        teacher, course = by_course[cid]
         if row["id"] in seen or row["p"] != teacher.name:
             raise ValueError("inconsistent review")
         seen.add(row["id"])
@@ -139,10 +162,15 @@ def _build_catalog(stats: dict, courses: list, reviews: list) -> list[Teacher]:
             if score > 5:
                 score /= 3  # The site also normalizes legacy 15-point reviews.
             date = datetime.fromisoformat(row["time"]).isoformat()
-            teacher.comments.append((date, title, _rating(score), text))
+            score = _rating(score)
+            teacher.comments.append((date, course.title, score, text))
+            course.comments.append((date, score, text))
     if any(remaining.values()):
         raise ValueError("review counts do not match courses")
     for teacher in teachers.values():
+        for course in teacher.courses:
+            course.comments.sort(key=lambda item: item[0], reverse=True)
+            del course.comments[COURSE_COMMENT_LIMIT:]
         teacher.comments.sort(key=lambda item: item[0], reverse=True)
         del teacher.comments[4:]
     return sorted(teachers.values(), key=lambda item: item.count, reverse=True)
@@ -150,9 +178,10 @@ def _build_catalog(stats: dict, courses: list, reviews: list) -> list[Teacher]:
 
 def _search(catalog: list[Teacher], name: str, course: str) -> list[str]:
     keyword = _course_key(course)
+    pattern = _course_pattern(keyword)
     matches = [
         teacher for teacher in catalog if name.casefold() in teacher.name.casefold()
-        and (not keyword or any(keyword in _course_key(c.title) for c in teacher.courses))
+        and (not keyword or any(pattern.search(_course_key(c.title)) for c in teacher.courses))
     ]
     if not matches:
         return ["当前老师没有数据"]
@@ -171,16 +200,15 @@ def _search_courses(catalog: list[Teacher], course: str) -> list[str]:
     keyword = _course_key(course)
     if not keyword:
         return [COURSE_USAGE]
+    pattern = _course_pattern(keyword)
     results = []
     for teacher in catalog:
-        matches = [c for c in teacher.courses if keyword in _course_key(c.title)]
+        matches = [c for c in teacher.courses if pattern.search(_course_key(c.title))]
         if not matches:
             continue
         matches.sort(key=lambda c: c.count, reverse=True)
         lines = [f"{teacher.name}（{teacher.dept or '院系未知'}）"]
-        for item in matches:
-            rating = f"{item.score:.1f}/5 · {item.count}条评价" if item.count else "暂无评价"
-            lines.append(f"《{item.title}》 {rating}")
+        lines.extend(item.message() for item in matches)
         results.append((sum(c.count for c in matches), "\n".join(lines)))
     results.sort(key=lambda row: row[0], reverse=True)
     return [text for _, text in results] or ["没有找到匹配的课程，请换个关键词试试。"]

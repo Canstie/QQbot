@@ -83,11 +83,36 @@ async def test_course_search_groups_by_teacher_and_rates_only_matched_courses(mo
     first, second = await teachers.query_courses("高等 数学")
     assert "吴晓（数学）" in first and "5.0/5 · 2条评价" in first
     assert "吴晓（计算机）" in second and "4.0/5 · 1条评价" in second
+    assert first.index("“评价4”") < first.index("“评价3”")
+    assert "“评价1”" not in first and "“评价1”" in second
+    assert "“评价2”" not in second and "“评价3”" not in second
     assert "《高等数学Ⅱ》 暂无评价" in second and "程序设计" not in second
     assert await teachers.query_courses("高等数学ii") == ["吴晓（计算机）\n《高等数学Ⅱ》 暂无评价"]
     assert "没有找到" in (await teachers.query_courses("不存在"))[0]
     assert len(await teachers.query_teachers("吴晓")) == 2
     assert sum(requests.values()) == 3
+
+
+@pytest.mark.asyncio
+async def test_course_reviews_survive_newer_unrelated_reviews_and_skip_blank_text(monkeypatch):
+    reviews = [review(3, score=12), review(1), review(4), review(2)]
+    reviews[2]["t"] = "  "
+    reviews[3]["t"] = "长" * 121
+    reviews.extend(review(i, "2:1") for i in range(5, 10))
+    data = dataset([
+        course("1:1", title="英语Ⅰ", count=4, score=4),
+        course("2:1", title="英语Ⅱ", count=5, score=5),
+    ], reviews)
+    install_client(monkeypatch, data)
+    text, = await teachers.query_courses("英语Ⅰ")
+    assert "2026-01-03 · 4.0分 “评价3”" in text
+    assert "长" * 120 + "…" in text
+    assert "评价1" not in text and "评价9" not in text
+    both, = await teachers.query_courses("英语")
+    assert both.index("《英语Ⅱ》") < both.index("评价9") < both.index("评价8")
+    assert both.index("评价8") < both.index("《英语Ⅰ》") < both.index("评价3")
+    teacher, = await teachers.query_teachers("吴晓")
+    assert "评价6" in teacher and "评价3" not in teacher
 
 
 @pytest.mark.asyncio
