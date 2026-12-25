@@ -16,8 +16,8 @@ from .api import CN
 from .store import Notice
 
 HELP = [
-    "好友私聊    /ef 绑定 · 状态 · 解绑",
-    "每个 QQ 绑定一个角色，换号请先解绑",
+    "账号绑定    /ef 绑定    群聊或好友私聊扫码",
+    "每个 QQ 限一个角色，/ef 状态 和 /ef 解绑 仅限私聊",
     "个人数据    需绑定，可在已启用的群里查自己",
     "/ef 账号    等级、主线、干员及武器概览",
     "/ef 日常    理智、每日与每周进度、通行证",
@@ -266,7 +266,7 @@ def render(title, subtitle, lines, page, command):
     y = 190
     for i, (parts, h) in enumerate(pages[page - 1]):
         draw.rectangle((28, y, 1052, y + h - 1), fill="#ffffff" if i % 2 == 0 else "#f5f7f6")
-        heading = title == "指令手册" and parts[0].startswith(("好友私聊", "公共信息", "个人数据"))
+        heading = title == "指令手册" and parts[0].startswith(("账号绑定", "公共信息", "个人数据"))
         if heading:
             draw.rectangle((28, y, 1052, y + h - 1), fill="#d9e2de")
         if not i or heading:

@@ -86,7 +86,8 @@ def test_store_encrypted_unique_reload_unbind(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_onebot_login_and_query(svc, monkeypatch):
+@pytest.mark.parametrize("private", [True, False], ids=["friend", "group"])
+async def test_onebot_login_and_query(svc, monkeypatch, private):
     paths = []
 
     def upstream(req):
@@ -171,11 +172,23 @@ async def test_onebot_login_and_query(svc, monkeypatch):
         assert await plugin.endfield.check_rule(bot, ev, state)
         await plugin.endfield().run(bot, ev, state)
 
-    await run("/终末地 绑定", True)
+    await run("/终末地 绑定" if private else "/ef 绑定", private)
     await svc.logins[DM.owner]
     assert svc.db.get(DM).role == ROLE
-    assert bot.send_private_msg.await_count == 2
-    assert TOKEN not in str(bot.send_private_msg.await_args_list)
+    route = bot.send_private_msg if private else bot.send_group_msg
+    other = bot.send_group_msg if private else bot.send_private_msg
+    other.assert_not_awaited()
+    qr, result = [call.kwargs for call in route.await_args_list]
+    for reply in (qr, result):
+        assert reply["user_id" if private else "group_id"] == (
+            DM.user_id if private else GROUP.group_id
+        )
+        assert f"QQ {DM.user_id}" in reply["message"].extract_plain_text()
+        assert TOKEN not in str(reply)
+    assert qr["message"][1].type == "image"
+    assert qr["message"][1].data["file"].startswith("base64://iVBOR")
+    assert ROLE.name in result["message"].extract_plain_text()
+    bot.send_group_msg.reset_mock()
     await run("/ef 账号")
     await run("/zmd 日常")
     assert paths.count(api.CARD + "detail") == 2
@@ -183,6 +196,7 @@ async def test_onebot_login_and_query(svc, monkeypatch):
     assert bot.send_group_msg.await_args.kwargs["message"][0].type == "image"
     policy.is_group_enabled.return_value = False
     await run("/ef 日常")
+    await run("/ef 绑定")
     assert bot.send_group_msg.await_count == 2
     policy.is_feature_enabled.return_value = False
     await run("/ef 解绑", True)
@@ -194,7 +208,7 @@ async def test_onebot_login_and_query(svc, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_single_role_selection_cancel_private_and_redaction(svc, monkeypatch):
-    for cmd in ("绑定", "解绑", "流水", "选择 2", "状态"):
+    for cmd in ("解绑", "流水", "状态"):
         await svc.handle(GROUP, cmd)
         assert "私聊" in svc.send.await_args.args[1]
     assert not svc.logins
@@ -222,6 +236,43 @@ async def test_single_role_selection_cancel_private_and_redaction(svc, monkeypat
     await svc.handle(DM, "绑定")
     await svc.logins[DM.owner]
     assert TOKEN not in str(svc.send.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_group_selection_scoped_to_initiator_and_original_chat(svc, monkeypatch):
+    monkeypatch.setattr(skland, "qr_start", AsyncMock(return_value={"url": "qr", "scan_id": "id"}))
+    monkeypatch.setattr(skland, "qr_poll", AsyncMock(return_value="scan-code"))
+    monkeypatch.setattr(skland, "exchange_scan", AsyncMock(return_value=TOKEN))
+    svc.client.discover = AsyncMock(return_value=[Role("a", "123", "2", "其他", "国服"), ROLE])
+    await svc.handle(GROUP, "绑定")
+    task = svc.logins[GROUP.owner]
+    await asyncio.sleep(0)
+    prompt = svc.send.await_args.args[1]
+    assert ROLE.name in prompt and ROLE.role[-4:] not in prompt
+    for wrong in (DM, Chat(10, 23, 99), Chat(10, 24, 56)):
+        await svc.handle(wrong, "选择 1")
+        assert not svc.choices[GROUP][1].done()
+    await svc.handle(GROUP, "选择 2")
+    await task
+    assert not svc.choices and svc.db.get(DM).role == ROLE
+    assert svc.send.await_args.args[0] == GROUP
+    assert not svc.db.get(Chat(10, 24, 56))
+
+
+@pytest.mark.asyncio
+async def test_group_disabled_during_scan(svc, monkeypatch):
+    async def disable(*args):
+        svc.allowed = lambda chat: False
+        return "scan-code"
+
+    monkeypatch.setattr(skland, "qr_start", AsyncMock(return_value={"url": "qr", "scan_id": "id"}))
+    monkeypatch.setattr(skland, "qr_poll", disable)
+    monkeypatch.setattr(skland, "exchange_scan", AsyncMock())
+    await svc.handle(GROUP, "绑定")
+    await svc.logins[GROUP.owner]
+    skland.exchange_scan.assert_not_awaited()
+    assert svc.db.get(DM) is None and not svc.logins
+    svc.send.assert_awaited_once()
 
 
 @pytest.mark.asyncio

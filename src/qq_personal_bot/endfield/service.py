@@ -41,7 +41,7 @@ ALIASES = {
 }
 PROFILE = {"账号", "日常", "干员", "武器", "装备", "技能", "探索"}
 PERSONAL = PROFILE | {"养成统计", "影拓", "回响", "流水", "档案", "奖章"}
-PRIVATE = {"绑定", "选择", "解绑", "状态", "流水"}
+PRIVATE = {"解绑", "状态", "流水"}
 
 
 def parse(raw):
@@ -121,12 +121,11 @@ class Service:
 
     async def _command(self, chat, raw, admin):
         kind, args, page = parse(raw)
-        if kind in PRIVATE:
-            if chat.group_id:
-                raise Notice("请在好友私聊使用 /ef " + kind + "，请勿在群内发送账号凭证。")
-            if kind != "流水":
-                await self._manage(chat, kind, args)
-                return
+        if chat.group_id and kind in PRIVATE:
+            raise Notice("请在好友私聊使用 /ef " + kind + "，请勿在群内发送账号凭证。")
+        if kind in {"绑定", "选择", "解绑", "状态"}:
+            await self._manage(chat, kind, args)
+            return
         account = None
         subtitle = "国服"
         title = kind
@@ -146,7 +145,7 @@ class Service:
         elif kind in PERSONAL:
             account = self.db.get(chat)
             if not account:
-                raise Notice("尚未绑定终末地角色，请在好友私聊发送 /ef 绑定。")
+                raise Notice("尚未绑定终末地角色，请发送 /ef 绑定，用森空岛 App 扫码。")
             subtitle = account.role.name
             if kind == "流水":
                 days = days_for(args)
@@ -224,15 +223,17 @@ class Service:
             )
         current = self.db.get(chat)
         if current:
+            if chat.group_id:
+                raise Notice("你已绑定终末地角色，换号请先在好友私聊发送 /ef 解绑。")
             raise Notice(
                 f"已绑定 {current.role.name}（{current.role.channel}）。换号请先 /ef 解绑。"
             )
         if kind == "状态":
             raise Notice("正在等待绑定。" if key in self.logins else "尚未绑定，请发送 /ef 绑定。")
         if kind == "选择":
-            choice = self.choices.get(key)
+            choice = self.choices.get(chat)
             if not choice:
-                raise Notice("当前没有待选角色，请先 /ef 绑定。")
+                raise Notice("当前会话没有你的待选角色，请在发起绑定的会话中选择。")
             count, future = choice
             if not re.fullmatch(r"[0-9]{1,3}", args) or not 1 <= int(args) <= count:
                 raise Notice(f"请发送 /ef 选择 1 到 /ef 选择 {count} 中的一个序号。")
@@ -242,7 +243,7 @@ class Service:
         if args:
             raise Notice("只需发送 /ef 绑定，使用本人森空岛 App 扫码。")
         if key in self.logins:
-            raise Notice("绑定进行中，可发送 /ef 解绑 取消。")
+            raise Notice("绑定进行中，可在好友私聊发送 /ef 解绑 取消。")
         self.logins[key] = asyncio.create_task(self._login(chat))
 
     async def _login(self, chat):
@@ -257,7 +258,9 @@ class Service:
                 async with asyncio.timeout(self.timeout):
                     await self.send(
                         chat,
-                        f"请本人用森空岛 App 扫码，{self.timeout} 秒内有效。确认后机器人会加密保存鹰角授权，供查询个人数据和流水使用。请勿转发二维码。",
+                        f"终末地绑定 · QQ {chat.user_id} · {self.timeout} 秒内有效\n"
+                        "仅限上述 QQ 本人用森空岛 App 扫码，请勿代扫或转发。\n"
+                        "确认后，扫码角色将绑定到该 QQ，可查询个人数据和流水。机器人会加密保存鹰角授权。",
                         buf.getvalue(),
                     )
                     while True:
@@ -268,6 +271,8 @@ class Service:
                         if code:
                             break
                         await asyncio.sleep(2)
+                if not self.allowed(chat):
+                    return
                 token = await skland.exchange_scan(code, proxy)
                 roles = await self.client.discover(token)
                 if not roles:
@@ -277,14 +282,16 @@ class Service:
                     return
                 if len(roles) > 1:
                     future = asyncio.get_running_loop().create_future()
-                    self.choices[chat.owner] = (len(roles), future)
+                    self.choices[chat] = (len(roles), future)
                     options = [
-                        f"{i}. {r.name} · {r.channel} · 角色尾号 {r.role[-4:]}"
+                        f"{i}. {r.name} · {r.channel}"
+                        + ("" if chat.group_id else f" · 角色尾号 {r.role[-4:]}")
                         for i, r in enumerate(roles, 1)
                     ]
                     await self.send(
                         chat,
-                        "\n".join(options + ["120 秒内发送 /ef 选择 序号，仅绑定一个角色。"]),
+                        f"QQ {chat.user_id} 请在本会话 120 秒内发送 /ef 选择 序号，仅绑定一个角色。\n"
+                        + "\n".join(options),
                         None,
                     )
                     index = await asyncio.wait_for(future, 120)
@@ -292,7 +299,7 @@ class Service:
                     return
                 role = roles[index]
                 self.db.bind(chat, Account(role, token))
-                result = f"已绑定终末地角色 {role.name}（{role.channel}）。发送 /ef 账号 查看总览。"
+                result = f"QQ {chat.user_id} 已绑定终末地角色 {role.name}（{role.channel}）。发送 /ef 账号 查看总览。"
             except Notice as exc:
                 result = str(exc)
             except TimeoutError:
@@ -306,7 +313,7 @@ class Service:
             log.warning("终末地绑定消息发送失败 (%s)", type(exc).__name__)
         finally:
             self.logins.pop(chat.owner, None)
-            self.choices.pop(chat.owner, None)
+            self.choices.pop(chat, None)
 
     async def _news(self, chat, args, admin):
         if args in ("订阅", "取消", "退订", "取消订阅"):
