@@ -209,7 +209,7 @@ async def test_onebot_login_and_query(svc, monkeypatch, private):
 
 @pytest.mark.asyncio
 async def test_single_role_selection_cancel_private_and_redaction(svc, monkeypatch):
-    for cmd in ("解绑", "流水", "状态"):
+    for cmd in ("解绑", "状态"):
         await svc.handle(GROUP, cmd)
         assert "私聊" in svc.send.await_args.args[1]
     assert not svc.logins
@@ -665,6 +665,12 @@ async def test_card_routes_with_missing_icons(svc):
             assert "news/3" in text
     await svc.handle(DM, "状态")
     assert svc.send.await_args.args[2].startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_public_ledger_only_uses_senders_binding(svc):
+    svc.db.bind(DM, ACCOUNT)
+    svc.art.collect = AsyncMock(return_value={})
     svc.client.currency = AsyncMock(
         return_value=[
             {
@@ -679,10 +685,21 @@ async def test_card_routes_with_missing_icons(svc):
             }
         ]
     )
-    await svc.handle(GROUP, "流水")
+    await svc.handle(Chat(10, 24, 56), "资源流水")
+    assert "尚未绑定" in svc.send.await_args.args[1]
+    await svc.handle(GROUP, "流水 @其他成员")
+    assert "用法" in svc.send.await_args.args[1]
     svc.client.currency.assert_not_awaited()
-    await svc.handle(DM, "流水 -d 7")
-    assert svc.send.await_args.args[2].startswith(b"\x89PNG")
+    for target, command, days in (
+        (GROUP, "流水", 30),
+        (GROUP, "资源流水 -a", None),
+        (GROUP, "流水 -d 7", 7),
+        (DM, "流水 -d 7", 7),
+    ):
+        await svc.handle(target, command)
+        svc.client.currency.assert_awaited_with(ACCOUNT, days)
+        chat, text, image = svc.send.await_args.args
+        assert chat == target and not text and image.startswith(b"\x89PNG")
 
 
 @pytest.mark.asyncio
