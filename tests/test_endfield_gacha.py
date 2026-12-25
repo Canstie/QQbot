@@ -12,7 +12,7 @@ import pytest_asyncio
 from nonebot.adapters.onebot.v11 import Message, MessageSegment, PrivateMessageEvent
 from PIL import Image
 
-from qq_personal_bot.endfield import akegf, gacha, gacha_views
+from qq_personal_bot.endfield import akegf, gacha, gacha_analysis, gacha_card, gacha_views
 from qq_personal_bot.endfield.localization import Names, key
 from qq_personal_bot.endfield.service import Service
 from qq_personal_bot.endfield.store import Account, Notice, Role, Store
@@ -58,16 +58,17 @@ async def svc(tmp_path):
         AsyncMock(),
     )
     svc.art.collect = AsyncMock(return_value={})
+    svc.catalog.gacha_pools = AsyncMock(return_value={})
     svc.db.bind(DM, ACCOUNT)
     yield svc
     await svc.stop()
 
 
-def check_png(svc):
+def check_png(svc, width=2880):
     chat, text, png = svc.send.await_args.args
     assert not text and chat in (GROUP, DM)
     with Image.open(BytesIO(png)) as img:
-        assert img.width == 1600 and img.height > 720
+        assert img.width == width and img.height > 720
         img.verify()
 
 
@@ -229,7 +230,8 @@ async def test_sync_api_cursor_gift_incremental_and_full(svc):
     svc.client.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
     await svc.handle(GROUP, "抽卡")
     check_png(svc)
-    rows = svc.db.history(DM, ACCOUNT)
+    rows, stamp, failed = svc.db.history_snapshot(DM, ACCOUNT)
+    assert stamp and not failed
     assert len(rows) == 4 and len(paths) == 9
     assert gacha_views.stats(rows) == {
         "total": 3,
@@ -248,14 +250,123 @@ async def test_sync_api_cursor_gift_incremental_and_full(svc):
     await svc.handle(GROUP, "抽卡同步 --full")
     check_png(svc)
     assert len(paths) == 9 and svc.db.history(DM, ACCOUNT) == rows
+    last_sync = svc.db.history_snapshot(DM, ACCOUNT)
     paths.clear()
     await svc.handle(GROUP, "抽卡记录 --池 武器")
-    check_png(svc)
+    check_png(svc, width=1600)
     await svc.handle(DM, "抽卡分析")
     check_png(svc)
+    assert svc.db.history_snapshot(DM, ACCOUNT) == last_sync
     assert not paths
     await svc.handle(GROUP, "抽卡记录 第2页")
     assert "共 1 页" in svc.send.await_args.args[1]
+
+
+def test_special_pity_survives_filter_and_free_six():
+    rules = {
+        "special_a": ("旧卡池", {"chr_a": "明河"}, ""),
+        "special_b": ("新卡池", {"chr_b": "小刻"}, ""),
+    }
+    rows = []
+    for pool, count, hits in [
+        ("special_a", 63, {58: "明河"}),
+        ("special_b", 162, {66: "小刻", 92: "骏卫", 161: "小刻"}),
+    ]:
+        for i in range(1, count + 1):
+            row = dict(DRAW, pool_id=pool, seq_id=str(len(rows)))
+            if i in hits:
+                row.update(item_name=hits[i], rarity=6)
+            rows.append(row)
+            if i == 30:
+                for j in range(10):
+                    free = dict(row, seq_id=str(len(rows)), is_free=True)
+                    if pool == "special_b" and j == 0:
+                        free.update(item_name="小刻", rarity=6)
+                    rows.append(free)
+    rows.extend([WEAPON, GIFT])
+    groups, visible = gacha_analysis.pools(rows[::-1], rules, "新卡池")
+    assert len(visible) == 172
+    (p,) = groups
+    assert p.current and p.tail == 1
+    assert [(h.position, h.gap, h.up) for h in p.hits] == [
+        (66, 71, True),
+        (92, 26, False),
+        (161, 69, True),
+    ]
+    assert [field[1] for field in p.progress()] == ["79 抽", "已消耗", "78 抽"]
+    assert gacha_analysis.totals(groups) == {
+        "total": 172,
+        "paid": 162,
+        "free": 10,
+        "unknown": 0,
+        "six": 4,
+        "up": 3,
+    }
+    assert [tag for tag, _ in gacha_card._blocks(p)[0].rows] == ["now", "six", "six", "six", "free"]
+    assert gacha_analysis.totals(gacha_analysis.pools(rows, rules)[0])["total"] == 246
+
+
+def test_weapon_batches_and_missing_metadata():
+    rows = [dict(WEAPON, seq_id=str(i), rarity=6 if i == 3 else 5) for i in range(1, 11)]
+    rules = {"weapon_a": ("申领", {"wpn_a": "玉中身"}, "")}
+    (p,), _ = gacha_analysis.pools(rows, rules)
+    assert p.tail == 7 and p.hits[0].gap == 3
+    assert [field[1] for field in p.progress()] == ["4 次十连", "已触发"]
+    (p,), _ = gacha_analysis.pools(rows[:-1], {})
+    assert p.progress()[0][1] == "待补齐" and p.hits[0].up is None
+    assert gacha_analysis.totals([p])["up"] is None
+    unknown = dict(DRAW, item_name="Untranslated", rarity=6, _imported=True)
+    del unknown["is_free"]
+    (p,), _ = gacha_analysis.pools([unknown], {"special_a": ("卡池", {"chr_a": "明河"}, "")})
+    assert p.hits[0].up is None and p.unknown == 1 and p.paid == 0
+    assert p.progress()[1][1] == "—"
+
+
+def test_long_card_pagination_keeps_every_six_once():
+    rows = [dict(DRAW, seq_id=str(i), rarity=6) for i in range(100)]
+    groups, _ = gacha_analysis.pools(rows, {})
+    left, right = gacha_card._columns(groups)
+    assert len(left) > 1 and right == [[]]
+    blocks = [entry for page in left for entry in page if len(entry) == 2]
+    assert all(y + block.height <= 5500 for y, block in blocks)
+    lines = [line for _, block in blocks for line in block.rows]
+    assert [tag for tag, _ in lines].count("now") == 1
+    assert [h.position for tag, h in lines if tag == "six"] == list(range(100, 0, -1))
+
+
+@pytest.mark.asyncio
+async def test_pool_table_lookup_and_cache(svc):
+    catalog = svc.catalog
+    catalog._versions = AsyncMock(return_value=("1", {"1": "test"}))
+    catalog._tables = AsyncMock(
+        return_value={
+            "GachaCharPoolTable": {
+                "special_a": {"name": {"id": 1}, "tabImage": "tab", "upCharIds": ["chr_a"]}
+            },
+            "GachaWeaponPoolTable": {"weapon_a": {"upWeaponIds": ["wpn_a"]}},
+            "ItemTable": {"chr_a": {"name": {"id": 2}}, "wpn_a": {"name": {"text": "玉中身"}}},
+            "I18nTextTable_CN": {"1": "卡池", "2": "明河"},
+        }
+    )
+    del catalog.gacha_pools
+    weapon = WEAPON.copy()
+    rules = await catalog.gacha_pools([weapon])
+    assert "item_id" not in weapon and gacha_card.icon(weapon).endswith("/wpn_a.png")
+    assert rules["special_a"] == ("卡池", {"chr_a": "明河"}, "tab")
+    assert rules["weapon_a"][1] == {"wpn_a": "玉中身"}
+    assert await catalog.gacha_pools() == rules
+    catalog._tables.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_partial_sync_status_preserved_when_importing(svc):
+    svc.db.save_history(DM, ACCOUNT, [DRAW], TS // 1000, ["武库申领"])
+    await svc.handle(DM, "抽卡导入")
+    await svc.handle(DM, "", attachment=AsyncMock(return_value=akegf.write(ROLE, [WEAPON])))
+    check_png(svc)
+    rows, stamp, failed = svc.db.history_snapshot(DM, ACCOUNT)
+    assert stamp == TS // 1000 and failed == ["武库申领"]
+    assert len(rows) == 2 and sum(bool(r.get("_imported")) for r in rows) == 1
 
 
 @pytest.mark.asyncio

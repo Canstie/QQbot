@@ -197,7 +197,9 @@ class Service:
             )
         self.syncing.add(key)
         try:
-            rows = await asyncio.to_thread(self.db.history, chat, account)
+            rows, synced_at, failed = await asyncio.to_thread(
+                self.db.history_snapshot, chat, account
+            )
             update = attachment is not None or kind in {"抽卡", "抽卡同步"} or not rows
             if kind == "抽卡导出":
                 if args or page != 1:
@@ -213,7 +215,6 @@ class Service:
                     suffix = f"-{i}共{len(parts)}份" if len(parts) > 1 else ""
                     await self.send_file(chat, data, suffix)
                 return
-            failed = []
             note = "本地记录  ·  更新请发 /ef 抽卡同步"
             if attachment is not None:
                 query = ""
@@ -226,6 +227,7 @@ class Service:
                     raise Notice("页码从第 1 页开始。")
                 if update:
                     incoming, failed = await gacha.sync(self.client, account, rows, full)
+                    synced_at = int(time.time())
                     rows, added, verified = await asyncio.to_thread(gacha.merge, rows, incoming)
                     note = (
                         "完整同步" if full else "同步"
@@ -235,10 +237,21 @@ class Service:
             if not self.allowed(chat) or not self.db.current(chat, account):
                 return
             if update:
-                await asyncio.to_thread(self.db.save_history, chat, account, rows)
+                await asyncio.to_thread(
+                    self.db.save_history, chat, account, rows, synced_at, failed
+                )
             await self.catalog.localize_draws(rows)
             image = await gacha_views.card(
-                self.art, account.role, rows, kind == "抽卡记录", query, page, note, failed
+                self.art,
+                account.role,
+                rows,
+                kind == "抽卡记录",
+                query,
+                page,
+                note,
+                failed,
+                catalog=self.catalog,
+                synced_at=synced_at,
             )
             if self.allowed(chat) and self.db.current(chat, account):
                 await self.send(chat, "", image)

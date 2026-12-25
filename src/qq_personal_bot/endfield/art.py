@@ -146,13 +146,13 @@ class Artwork:
             async with self.limit:
                 headers = {"Referer": "https://cf.akedata.top/"} if url.startswith(SPRITES) else {}
                 async with self.http.stream(
-                    "GET", url, headers=headers, timeout=6, follow_redirects=False
+                    "GET", url, headers=headers, timeout=12 if hero else 6, follow_redirects=False
                 ) as response:
                     response.raise_for_status()
                     buf = bytearray()
                     async for block in response.aiter_bytes():
                         buf.extend(block)
-                        if len(buf) > 5_000_000:
+                        if len(buf) > (12_000_000 if hero else 5_000_000):
                             return None
             icon = await asyncio.to_thread(_thumbnail, buf, hero)
             await asyncio.to_thread(_save, icon, path)

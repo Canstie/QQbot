@@ -47,7 +47,7 @@ def pool_key(row):
     return category(row), row.get("pool_id", ""), row.get("_version", "")
 
 
-def filter_rows(rows, query):
+def filter_rows(rows, query, *, names=None):
     if not query:
         return rows
     term = query.casefold()
@@ -61,6 +61,7 @@ def filter_rows(rows, query):
                 pool_name(row),
                 row.get("pool_id", ""),
                 row.get("_pool_en", ""),
+                names.get(pool_key(row), "") if names else "",
             )
         ).casefold():
             result.append(row)

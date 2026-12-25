@@ -24,14 +24,14 @@ def plain(value):
 
 
 class Canvas:
-    def __init__(self, width, height, images):
+    def __init__(self, width, height, images, *, grid=46):
         self.w, self.h = width, height
         self.image = Image.new("RGB", (width, height), "#f7f8f6")
         self.d = ImageDraw.Draw(self.image)
         self.images = images
-        for pos in range(0, width, 46):
+        for pos in range(0, width, grid):
             self.d.line((pos, 0, pos, height), fill="#eaedeb")
-        for pos in range(0, height, 46):
+        for pos in range(0, height, grid):
             self.d.line((0, pos, width, pos), fill="#eaedeb")
 
     def box(self, x, y, w, h, color=WHITE, r=14, outline=None):

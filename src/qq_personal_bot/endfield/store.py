@@ -109,24 +109,31 @@ class Store:
             return db.execute("DELETE FROM accounts WHERE bot=? AND qq=?", chat.owner).rowcount
 
     def history(self, chat: Chat, account: Account):
+        return self.history_snapshot(chat, account)[0]
+
+    def history_snapshot(self, chat: Chat, account: Account):
         with self.db() as db:
             row = db.execute(
                 "SELECT history FROM gacha WHERE bot=? AND qq=? AND rev=?",
                 (*chat.owner, account.revision),
             ).fetchone()
         if not row:
-            return []
+            return [], None, []
         raw = row[0]
         cipher = self.cipher(chat, account.revision, raw[:12])
         cipher.update(b"gacha-v1")
         try:
             data = cipher.decrypt_and_verify(raw[28:], raw[12:28])
-            return json.loads(zlib.decompress(data))
+            snapshot = json.loads(zlib.decompress(data))
+            if isinstance(snapshot, list):  # 旧版仅保存流水，无同步时间。
+                return snapshot, None, []
+            return snapshot["rows"], snapshot["synced_at"], snapshot["failed"]
         except (ValueError, zlib.error):
             raise Notice("无法读取本地寻访记录，请联系管理员检查数据和密钥。") from None
 
-    def save_history(self, chat: Chat, account: Account, rows):
-        data = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
+    def save_history(self, chat: Chat, account: Account, rows, synced_at=None, failed=()):
+        snapshot = {"rows": rows, "synced_at": synced_at, "failed": failed}
+        data = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode()
         nonce = os.urandom(12)
         cipher = self.cipher(chat, account.revision, nonce)
         cipher.update(b"gacha-v1")

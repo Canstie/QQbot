@@ -334,6 +334,55 @@ class Catalog:
         self.names = None
         self.names_version = None
         self.check_names_at = 0
+        self.pool_rules = {}
+        self.gacha_icons = {}
+        self.check_pools_at = 0
+
+    async def gacha_pools(self, rows=()):
+        """从同版公开表解析提升对象。失败时仍可展示历史，不能用当池首个六星猜测。"""
+        async with self.lock:
+            if time.monotonic() >= self.check_pools_at:
+                try:
+                    async with asyncio.timeout(12):
+                        latest, versions = await self._versions()
+                        tables = await self._tables(
+                            versions[latest],
+                            (
+                                "GachaCharPoolTable",
+                                "GachaWeaponPoolTable",
+                                "ItemTable",
+                                "I18nTextTable_CN",
+                            ),
+                        )
+                    items = tables["ItemTable"]
+                    cn = tables["I18nTextTable_CN"]
+                    rules = {}
+                    for table, field in (
+                        ("GachaCharPoolTable", "upCharIds"),
+                        ("GachaWeaponPoolTable", "upWeaponIds"),
+                    ):
+                        for pid, row in tables[table].items():
+                            ids = tuple(row.get(field) or ())
+                            if ids:
+                                rules[pid] = (
+                                    translated(row, cn, ""),
+                                    {code: translated(items.get(code, {}), cn, "") for code in ids},
+                                    row.get("tabImage", ""),
+                                )
+                    self.gacha_icons = {
+                        translated(item, cn, ""): code
+                        for code, item in items.items()
+                        if code.startswith(("chr_", "wpn_"))
+                    }
+                    self.pool_rules = rules
+                    self.check_pools_at = time.monotonic() + 21600
+                except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                    self.check_pools_at = time.monotonic() + 60
+        # 导入文件可省略物品编号。仅在出图副本上按中文名补图标，不改原始编号。
+        for row in rows:
+            if row.get("rarity") == 6 and not row.get("item_id"):
+                row["_icon_id"] = self.gacha_icons.get(row.get("item_name"), "")
+        return self.pool_rules
 
     async def _versions(self):
         manifest = await self.fetch("manifest.json")

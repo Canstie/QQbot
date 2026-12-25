@@ -1,11 +1,10 @@
-"""个人寻访统计和逐条流水。统计仅描述当前可见记录，不推测保底。"""
+"""个人寻访统计和逐条流水。"""
 
 import asyncio
-import re
-from collections import Counter, defaultdict
+from collections import Counter
 
-from .art import SPRITES, item_icon
-from .gacha import POOLS, category, filter_rows, pool_key, pool_name
+from .gacha import filter_rows, pool_name
+from .gacha_card import analysis, icon
 from .graphics import BLUE, DARK, GOLD, INK, MUTED, PAPER, SOFT, WHITE, Canvas
 from .views import WIDTH, date, footer, header, identity, metrics, paginate, section
 
@@ -18,15 +17,6 @@ GIFTS = {
     "gift_weapon_box": "武库箱",
     "gift_weapon": "赠送武器",
 }
-
-
-def icon(row):
-    code = row.get("item_id", "")
-    if re.fullmatch(r"chr_[a-zA-Z0-9_]{1,56}", code):
-        return SPRITES + "charremoteicon/icon_" + code + ".png"
-    if re.fullmatch(r"wpn_[a-zA-Z0-9_]{1,56}", code):
-        return item_icon(code)
-    return ""
 
 
 def title(row):
@@ -55,19 +45,11 @@ def stats(rows):
     }
 
 
-def group_pools(rows):
-    groups = defaultdict(list)
-    for row in rows:
-        if row["kind"] == "draw":
-            groups[pool_key(row)].append(row)
-    return list(groups.values())
-
-
-def _top(c, role, rows, detailed, note, failed):
+def _top(c, role, rows, note, failed):
     s = stats(rows)
     header(
         c,
-        "抽卡记录" if detailed else "寻访分析",
+        "抽卡记录",
         identity(role),
         "寻访",
         "已记录抽数",
@@ -95,62 +77,6 @@ def _top(c, role, rows, detailed, note, failed):
         c.text(
             72, 535, "以下卡池未更新，已保留旧记录  ·  " + "、".join(failed), 22, "#965616", True
         )
-
-
-def _summary(c, y, groups, recent, count):
-    c.panel(y, 118 + 142 * max(1, len(groups)))
-    section(c, y + 54, "卡池统计", f"共 {count} 个卡池  ·  含免费抽取")
-    y += 96
-    if not groups:
-        c.box(65, y, WIDTH - 130, 124, PAPER)
-        c.text(
-            WIDTH // 2,
-            y + 61,
-            "暂无抽取记录，可稍后同步或在好友私聊导入历史。",
-            25,
-            MUTED,
-            anchor="mm",
-        )
-        return
-    for i, pool in enumerate(groups):
-        row = pool[0]
-        s = stats(pool)
-        sixes = [r for r in pool if r["rarity"] == 6]
-        c.box(65, y, WIDTH - 130, 130, PAPER, 14)
-        c.box(65, y, 7, 130, (BLUE, "#409f96", "#dca738", PURPLE)[i % 4], 4)
-        name = pool_name(row)
-        if row.get("_version"):
-            name += " · 第" + row["_version"] + "期"
-        c.text(98, y + 38, name, 29, INK, True, limit=350)
-        caption = POOLS.get(category(row), "其他寻访")
-        c.text(98, y + 86, caption + "  ·  " + date(row["gacha_ts"], "%m-%d"), 20, MUTED)
-        gap = pool.index(sixes[0]) if sixes else None
-        for x, label, value, color in (
-            (490, "抽数", len(pool), INK),
-            (648, "六星", s["six"], ORANGE),
-            (792, "五星", s["five"], INK),
-            (936, "六星占比", s["rate"], INK),
-            (1126, "上次六星后", f"{gap} 抽" if gap is not None else "—", BLUE),
-        ):
-            c.text(x, y + 38, label, 19, MUTED, True)
-            c.text(x, y + 84, value, 31, color, True, limit=142)
-        if sixes:
-            portrait(c, sixes[0], 1387, y + 12, 73)
-            c.text(1423, y + 103, title(sixes[0]), 19, INK, True, "mm", 184)
-        else:
-            c.text(1423, y + 65, "暂无六星", 21, SOFT, anchor="mm")
-        y += 142
-    if not recent:
-        return
-    y += 46
-    c.panel(y, 325)
-    section(c, y + 52, "最近六星", "全部匹配卡池 · 按时间倒序")
-    for i, row in enumerate(recent):
-        x = 65 + i * 184
-        c.box(x, y + 94, 172, 202, PAPER, 13)
-        portrait(c, row, x + 33, y + 105, 106)
-        c.text(x + 86, y + 238, title(row), 23, INK, True, "mm", 152)
-        c.text(x + 86, y + 273, date(row["gacha_ts"], "%m-%d %H:%M"), 18, MUTED, anchor="mm")
 
 
 def _records(c, y, rows, count):
@@ -194,36 +120,26 @@ def _records(c, y, rows, count):
         y += 88
 
 
-async def card(art, role, rows, detailed, query, page, note, failed=()):
+async def card(
+    art, role, rows, detailed, query, page, note, failed=(), *, catalog=None, synced_at=None
+):
+    if not detailed:
+        return await analysis(art, role, rows, query, page, note, failed, catalog, synced_at)
     rows = filter_rows(rows, query)
-    groups = rows if detailed else group_pools(rows)
-    selected, pages = paginate(groups, page, 18 if detailed else 12)
-    recent = [] if detailed else [r for r in rows if r["kind"] == "draw" and r["rarity"] == 6][:8]
-    pictures = (
-        selected
-        if detailed
-        else recent + [next((r for r in pool if r["rarity"] == 6), {}) for pool in selected]
-    )
-    images = await art.collect([icon(r) for r in pictures if icon(r)])
+    selected, pages = paginate(rows, page, 18)
+    images = await art.collect([icon(r) for r in selected if icon(r)])
     y = 586 if failed else 504
-    height = (
-        (142 + 88 * max(1, len(selected)))
-        if detailed
-        else (118 + 142 * max(1, len(selected)) + (349 if recent else 0))
-    )
+    height = 142 + 88 * max(1, len(selected))
 
     def draw():
         c = Canvas(WIDTH, y + height + 68, images)
-        _top(c, role, rows, detailed, note + ("  ·  筛选 " + query if query else ""), failed)
-        if detailed:
-            _records(c, y, selected, len(groups))
-        else:
-            _summary(c, y, selected, recent, len(groups))
-        command = ("抽卡记录" if detailed else "抽卡分析") + (" --池 " + query if query else "")
+        _top(c, role, rows, note + ("  ·  筛选 " + query if query else ""), failed)
+        _records(c, y, selected, len(rows))
+        command = "抽卡记录" + (" --池 " + query if query else "")
         footer(
             c,
-            "仅统计已保存记录  ·  含免费抽取，武器按件计数  ·  不代表保底进度",
-            "查看逐条明细  /ef 抽卡记录" if not detailed else "查看分析  /ef 抽卡分析",
+            "仅统计已保存记录  ·  含免费抽取，武器按件计数",
+            "查看分析  /ef 抽卡分析",
             page,
             pages,
             command,
