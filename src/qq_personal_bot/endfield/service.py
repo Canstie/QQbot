@@ -47,7 +47,7 @@ PRIVATE = {"解绑", "状态"}
 
 def parse(raw):
     parts = raw.split()
-    page = 1
+    page = None
     if parts and (m := re.fullmatch(r"第(\d{1,4})页", parts[-1])):
         page = int(m[1])
         parts.pop()
@@ -55,6 +55,9 @@ def parse(raw):
     expanded = ALIASES.get(cmd, cmd).split() + parts
     kind = expanded[0]
     args = " ".join(expanded[1:])
+    # 账号默认合并全部页面，显式指定页码时只发该页。
+    if page is None and kind != "账号":
+        page = 1
     if kind in ("影拓", "回响") and (m := re.fullmatch(r"历史 (\d{1,4})", args)):
         page = int(m[1])
         args = "历史"

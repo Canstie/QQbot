@@ -2,9 +2,11 @@ from functools import lru_cache
 
 from nonebot import get_bot, get_driver, on_command
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageEvent, MessageSegment
+from nonebot.exception import AdapterException
 from nonebot.params import CommandArg
 
 from qq_personal_bot.endfield.service import Service
+from qq_personal_bot.endfield.store import Notice
 from qq_personal_bot.runtime import get_policy_engine, get_settings, get_store
 from qq_personal_bot.weizhu.store import Chat
 
@@ -24,8 +26,38 @@ def allowed(chat: Chat):
     return not store.is_group_blocked(chat.group_id)
 
 
-async def send(chat: Chat, text: str, image: bytes | None):
+async def send_account_pages(bot, chat: Chat, pages: list[bytes]):
+    nodes = [
+        {
+            "type": "node",
+            "data": {
+                "user_id": str(chat.bot_id),
+                "nickname": "终末地助手",
+                "content": [
+                    {"type": "text", "data": {"text": f"终末地账号 · 第 {i}/{len(pages)} 页\n"}},
+                    {"type": "image", "data": {"file": MessageSegment.image(png).data["file"]}},
+                ],
+            },
+        }
+        for i, png in enumerate(pages, 1)
+    ]
+    if chat.group_id:
+        api, target = "send_group_forward_msg", {"group_id": chat.group_id}
+    else:
+        api, target = "send_private_forward_msg", {"user_id": chat.user_id}
+    try:
+        result = await bot.call_api(api, **target, messages=nodes, _timeout=120)
+    except (AdapterException, TimeoutError):
+        result = None
+    if not isinstance(result, dict) or not (result.get("message_id") or result.get("forward_id")):
+        raise Notice("未收到合并转发的发送确认。如未收到聊天记录，可用 /ef 账号 第1页 单独查看。")
+
+
+async def send(chat: Chat, text: str, image: bytes | list[bytes] | None):
     bot = get_bot(str(chat.bot_id))
+    if isinstance(image, list):
+        await send_account_pages(bot, chat, image)
+        return
     msg = Message()
     if text:
         msg.append(MessageSegment.text(text))

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import importlib
 import json
 import time
@@ -124,7 +125,7 @@ async def test_onebot_login_and_query(svc, monkeypatch, private):
                     },
                 ]
             },
-            api.CARD + "detail": {"detail": DETAIL},
+            api.CARD + "detail": {"detail": {**DETAIL, "chars": [CHAR] * 36}},
         }[path]
         return httpx.Response(200, json={"code": 0, "status": 0, "data": data})
 
@@ -141,6 +142,7 @@ async def test_onebot_login_and_query(svc, monkeypatch, private):
     engine = Mock()
     engine.rate_limiter.allow.return_value = True, "ok"
     bot = Mock()
+    bot.call_api = AsyncMock(return_value={"message_id": 9})
     bot.send_group_msg = AsyncMock(return_value={"message_id": 5})
     bot.send_private_msg = AsyncMock(return_value={"message_id": 7})
     monkeypatch.setattr(plugin, "get_store", lambda: policy)
@@ -190,15 +192,33 @@ async def test_onebot_login_and_query(svc, monkeypatch, private):
     assert qr["message"][1].data["file"].startswith("base64://iVBOR")
     assert ROLE.name in result["message"].extract_plain_text()
     bot.send_group_msg.reset_mock()
-    await run("/ef 账号")
+    await run("/ef 账号", private)
+    bot.call_api.assert_awaited_once()
+    api_name = bot.call_api.await_args.args[0]
+    params = bot.call_api.await_args.kwargs
+    if private:
+        assert api_name == "send_private_forward_msg" and params["user_id"] == DM.user_id
+        assert "group_id" not in params
+    else:
+        assert api_name == "send_group_forward_msg" and params["group_id"] == GROUP.group_id
+        assert "user_id" not in params
+    assert len(params["messages"]) == 4
+    for index, node in enumerate(params["messages"], 1):
+        assert node["type"] == "node" and node["data"]["user_id"] == str(DM.bot_id)
+        label, image = node["data"]["content"]
+        assert f"第 {index}/4 页" in label["data"]["text"]
+        assert image["type"] == "image"
+        raw = base64.b64decode(image["data"]["file"].removeprefix("base64://"), validate=True)
+        assert Image.open(BytesIO(raw)).size == (1824, 2031 if index < 4 else 1491)
+    bot.send_group_msg.assert_not_awaited()
     await run("/zmd 日常")
     assert paths.count(api.CARD + "detail") == 2
-    assert bot.send_group_msg.await_count == 2
+    assert bot.send_group_msg.await_count == 1
     assert bot.send_group_msg.await_args.kwargs["message"][0].type == "image"
     policy.is_group_enabled.return_value = False
     await run("/ef 日常")
     await run("/ef 绑定")
-    assert bot.send_group_msg.await_count == 2
+    assert bot.send_group_msg.await_count == 1
     policy.is_feature_enabled.return_value = False
     await run("/ef 解绑", True)
     assert svc.db.get(DM)
@@ -357,6 +377,8 @@ def test_views_fields_and_pagination():
     assert op.skills[0][0]["name"] == "归燕" and op.skills[0][1] == 3
     assert parse("影拓 历史 第2页") == ("影拓", "历史", 2)
     assert parse("缺章") == ("奖章", "缺章", 1)
+    assert parse("账号") == ("账号", "", None)
+    assert parse("总览 第1页") == ("账号", "", 1)
     assert views.paginate([CHAR] * 49, 2, 48) == ([CHAR], 2)
     with pytest.raises(Notice):
         views.paginate(rows, 5, 42)
@@ -570,14 +592,57 @@ async def test_artwork_cache_allowlist_and_fallback(svc, tmp_path):
         svc.client.card = AsyncMock(return_value={**DETAIL, "chars": [hero] * 36})
         svc.client.balances = AsyncMock(return_value={1: 1, 2: 100, 3: 0})
         await svc.handle(GROUP, "账号")
-        image = Image.open(BytesIO(svc.send.await_args.args[2]))
-        assert image.width == 1824 and image.height > 5400
-        assert image.getpixel((122, 630)) == (255, 0, 0)
-        await svc.handle(DM, "账号")
+        svc.send.assert_awaited_once()
+        pages = svc.send.await_args.args[2]
+        assert len(pages) == 4
+        for png in pages:
+            assert Image.open(BytesIO(png)).getpixel((122, 630)) == (255, 0, 0)
+        svc.client.card.assert_awaited_once_with(ACCOUNT)
+        svc.client.balances.assert_awaited_once_with(ACCOUNT)
+        await svc.handle(DM, "账号 第4页")
+        assert svc.send.await_args.args[2] == pages[-1]
         assert svc.client.balances.await_count == 2
         assert svc.send.await_args.args[0] == DM
         assert ROLE.uid not in views.identity(ROLE) and ROLE.role[-4:] in views.identity(ROLE)
         assert ROLE.role not in views.identity(ROLE)
+        await svc.handle(GROUP, "账号 第5页")
+        assert "共 4 页" in svc.send.await_args.args[1]
+        assert svc.client.balances.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 10, 11, 20, 36, 51])
+async def test_account_pages_include_all_in_order(svc, monkeypatch, count):
+    heroes = [{**CHAR, "level": i + 1} for i in range(count)]
+    detail = {**DETAIL, "chars": heroes}
+    svc.art.collect = AsyncMock(return_value={})
+    svc.client.balances = AsyncMock(return_value={1: 3})
+    drawn = []
+
+    def capture(role, payload, ops, images, balances, total, kind, page, pages, command):
+        assert total == count and len(ops) <= 10
+        assert balances == {1: 3} and payload is detail
+        assert page == len(drawn) + 1 and pages == max(1, (count + 9) // 10)
+        drawn.append([op.raw["level"] for op in ops])
+        return b"png"
+
+    monkeypatch.setattr(roster, "render", capture)
+    result = await roster.card(svc.art, svc.client, ACCOUNT, detail, "账号", "", None)
+    assert len(result) == max(1, (count + 9) // 10)
+    assert [level for section in drawn for level in section] == list(range(count, 0, -1))
+    svc.art.collect.assert_awaited_once()
+    svc.client.balances.assert_awaited_once_with(ACCOUNT)
+
+
+@pytest.mark.asyncio
+async def test_account_forward_missing_confirmation_no_automatic_resend(monkeypatch):
+    bot = Mock()
+    bot.call_api = AsyncMock(return_value={})
+    monkeypatch.setattr(plugin, "get_bot", lambda _: bot)
+    with pytest.raises(Notice, match="第1页"):
+        await plugin.send(GROUP, "", [b"one", b"two"])
+    bot.call_api.assert_awaited_once()
+    bot.send_group_msg.assert_not_called()
 
 
 @pytest.mark.asyncio

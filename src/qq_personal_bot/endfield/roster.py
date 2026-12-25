@@ -1,4 +1,4 @@
-"""森空岛角色详情长图，单页最多 48 名干员。"""
+"""账号总览按 10 人分图，干员详情等查询保留原分页。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from .graphics import BLUE, DARK, GOLD, INK, MUTED, PAPER, SOFT, WHITE, Canvas, 
 from .store import Notice
 from .views import date, masked_uid, paginate, show
 
-PAGE_SIZE = 48
+ACCOUNT_PAGE_SIZE = 10
+DETAIL_PAGE_SIZE = 48
 ELEMENTS = {
     "natural": ("自然", "#76c62d"),
     "fire": ("灼热", "#ef634c"),
@@ -338,7 +339,18 @@ def render(role, detail, ops, images, balances, total, kind, page, pages, comman
         SOFT,
         limit=735,
     )
-    if pages > 1:
+    if full and pages > 1:
+        first = (page - 1) * ACCOUNT_PAGE_SIZE + 1
+        c.text(
+            912,
+            c.h - 36,
+            f"第 {page} / {pages} 页  ·  干员 {first}–{first + len(ops) - 1}",
+            19,
+            MUTED,
+            True,
+            "mm",
+        )
+    elif pages > 1:
         tip = f"   /ef {command} 第{page + 1}页" if page < pages else ""
         c.text(912, c.h - 36, f"{page} / {pages}" + tip, 18, MUTED, True, "mm", 485)
     c.text(1783, c.h - 36, "数据更新  " + updated, 17, SOFT, anchor="rm")
@@ -354,7 +366,12 @@ async def card(art, client, account, detail, kind, args, page):
     if args and not rows:
         raise Notice("未找到匹配的已拥有干员，请检查干员名称。")
     rows.sort(key=lambda op: (num(op.raw.get("level")), rarity(op.info)), reverse=True)
-    selected, pages = paginate(rows, page, PAGE_SIZE)
+    size = ACCOUNT_PAGE_SIZE if kind == "账号" else DETAIL_PAGE_SIZE
+    if page is None:
+        selected = rows
+        pages = max(1, math.ceil(len(rows) / size))
+    else:
+        selected, pages = paginate(rows, page, size)
     icons = [
         (detail.get("base") or {}).get("avatarUrl"),
         *(url for op in selected for url in op.icons()),
@@ -363,16 +380,24 @@ async def card(art, client, account, detail, kind, args, page):
         images, balances = await asyncio.gather(art.collect(icons), client.balances(account))
     else:
         images, balances = await art.collect(icons), {}
-    return await asyncio.to_thread(
-        render,
-        account.role,
-        detail,
-        selected,
-        images,
-        balances,
-        len(rows),
-        kind,
-        page,
-        pages,
-        (kind + " " + args).strip(),
-    )
+
+    def draw(operators, number):
+        return render(
+            account.role,
+            detail,
+            operators,
+            images,
+            balances,
+            len(rows),
+            kind,
+            number,
+            pages,
+            (kind + " " + args).strip(),
+        )
+
+    if page is not None:
+        return await asyncio.to_thread(draw, selected, page)
+    # 全部页面共享同一次角色、素材和余额查询。逐页绘制，内存中只保留编码后的图片。
+    return [
+        await asyncio.to_thread(draw, rows[i * size : (i + 1) * size], i + 1) for i in range(pages)
+    ]
