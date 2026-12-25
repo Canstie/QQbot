@@ -354,26 +354,32 @@ class Catalog:
                 tables[name] = value
         return tables
 
+    async def _load_names(self):
+        async with asyncio.timeout(25) as deadline:
+            latest, versions = await self._versions()
+            if self.names_version == latest:
+                return
+            base = versions[latest]
+            tables = await self._tables(base, ("CharGrowthTable", "ItemTable", "I18nTextTable_CN"))
+        try:
+            async with asyncio.timeout_at(deadline.when()):
+                tables["I18nTextTable_EN"] = await self.fetch(f"{base}/I18nTextTable_EN.json")
+        except (httpx.HTTPError, OSError, ValueError, KeyError):
+            # 首次缺英文表时仍可按资源编号查询中文。已有完整词表时保留上一版。
+            if self.names is None:
+                self.names = await asyncio.to_thread(Names.build, tables, alias)
+            raise
+        self.names = await asyncio.to_thread(Names.build, tables, alias)
+        self.names_version = latest
+
     async def _refresh_names(self):
         async with self.lock:
             if time.monotonic() < self.check_names_at:
                 return
             try:
-                async with asyncio.timeout(25):
-                    latest, versions = await self._versions()
-                    if self.names_version != latest:
-                        names = (
-                            "CharGrowthTable",
-                            "ItemTable",
-                            "I18nTextTable_CN",
-                            "I18nTextTable_EN",
-                        )
-                        tables = await self._tables(versions[latest], names)
-                        self.names = await asyncio.to_thread(Names.build, tables, alias)
-                        self.names_version = latest
+                await self._load_names()
                 self.check_names_at = time.monotonic() + 21600
             except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, AttributeError):
-                # 静态资料暂不可用时继续用已加载的词表或原名，不影响个人数据出图。
                 self.check_names_at = time.monotonic() + 60
 
     async def localize(self, *payloads):

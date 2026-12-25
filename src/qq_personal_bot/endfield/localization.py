@@ -152,7 +152,7 @@ class Names:
     @classmethod
     def build(cls, tables, alias):
         cn = tables["I18nTextTable_CN"]
-        en = tables["I18nTextTable_EN"]
+        en = tables.get("I18nTextTable_EN", {})
         labels = {}
         ids = {}
         for id_, original in en.items():

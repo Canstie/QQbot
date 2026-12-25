@@ -866,3 +866,38 @@ async def test_game_names_offline_keep_originals(svc):
     data = {"chars": [{"charData": {"name": "Unknown", "profession": "Guard"}}]}
     await svc.catalog.localize(data)
     assert data["chars"][0]["charData"] == {"name": "Unknown", "profession": "近卫"}
+
+
+@pytest.mark.asyncio
+async def test_game_names_missing_english_table_use_ids_then_retry(svc):
+    tables = {
+        "manifest.json": {"latest": "1", "versions": [{"id": "1", "tableCfgPath": "cn"}]},
+        "cn/CharGrowthTable.json": {"hero": {"name": {"id": 1}}},
+        "cn/ItemTable.json": {"sword": {"name": {"id": 2}}},
+        "cn/I18nTextTable_CN.json": {"1": "洛茜", "2": "甜美交易", "3": "暴君武装"},
+    }
+
+    def fetch(path):
+        if path not in tables:
+            raise TimeoutError
+        return tables[path]
+
+    svc.catalog.fetch = AsyncMock(side_effect=fetch)
+    hero = {"id": catalog.alias("hero"), "name": "Rossi"}
+    weapon = {"id": "sword", "name": "Sweet Deal"}
+    theme = {"name": "Despot Weaponized"}
+    data = {
+        "chars": [{"charData": hero, "weapon": {"weaponData": weapon}}],
+        "indieHardGroups": [theme],
+    }
+    await svc.catalog.localize(data)
+    assert (hero["name"], weapon["name"], theme["name"]) == (
+        "洛茜",
+        "甜美交易",
+        "Despot Weaponized",
+    )
+    assert svc.catalog.names_version is None
+    tables["cn/I18nTextTable_EN.json"] = {"3": "Despot Weaponized"}
+    svc.catalog.check_names_at = 0
+    await svc.catalog.localize(data)
+    assert (theme["name"], svc.catalog.names_version) == ("暴君武装", "1")
