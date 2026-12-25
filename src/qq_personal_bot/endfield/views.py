@@ -33,7 +33,7 @@ def masked_uid(role):
 
 
 def identity(role):
-    return f"{role.name}  ·  {role.channel or '国服'}  ·  UID {masked_uid(role)}"
+    return f"{role.name}  ·  {role.channel or '国服'}  ·  角色编号 {masked_uid(role)}"
 
 
 def paginate(rows, page, size):
@@ -52,8 +52,8 @@ def percent(n, total):
 def header(c, title, subtitle, word, label="", value="", color=GOLD, height=212):
     c.box(34, 44, c.w - 68, height - 10, color, 22)
     c.box(34, 34, c.w - 68, height - 9, DARK, 22)
-    c.text(c.w - 62, 34 + height - 64, word, 113, "#333435", True, "rm")
-    c.text(79, 80, "E N D F I E L D   /   S K L A N D", 19, "#a4a7aa", True)
+    c.text(c.w - 70, 34 + height - 73, word, 96, "#333435", True, "rm")
+    c.text(79, 80, "明日方舟：终末地  /  森空岛", 19, "#a4a7aa", True)
     c.text(78, 134, title, 52, WHITE, True, limit=c.w - 485)
     c.text(80, 190, subtitle, 24, "#c1c5c7", limit=c.w - 410)
     c.text(c.w - 82, 84, label, 20, "#b6bbbd", anchor="rm")
@@ -102,7 +102,7 @@ def guide(page):
             "个人数据",
             "绑定后可查询自己的角色",
             [
-                ("账号", "每页 10 人，全部合并转发，群聊也显示三种余额"),
+                ("账号", "全干员配装长图，群聊也显示三种余额"),
                 ("日常", "理智、活跃度、每周事务与通行证"),
                 ("探索", "分地区查看六类收集进度"),
                 ("干员 [名字]", "也可用 武器、装备、技能 加干员名查询"),
@@ -125,7 +125,7 @@ def guide(page):
         ),
     ]
     c = Canvas(1320, 270 + sum(116 + len(rows) * 69 for _, _, rows in groups) + 52, {})
-    header(c, "终末地指令手册", "/ef 与 /zmd、/终末地 等价", "GUIDE")
+    header(c, "终末地指令手册", "/ef 与 /zmd、/终末地 等价", "指令手册")
     y = 266
     for group, note, rows in groups:
         h = 95 + 69 * len(rows)
@@ -147,7 +147,7 @@ def status(role, waiting=False):
         c,
         "账号绑定",
         identity(role) if role else "终末地 · 国服",
-        "BINDING",
+        "账号管理",
         "当前状态",
         "已绑定" if role else ("扫码中" if waiting else "未绑定"),
     )
@@ -158,7 +158,7 @@ def status(role, waiting=False):
         373,
         "总览会显示余额。换号请先在好友私聊发送 /ef 解绑。"
         if role
-        else "请用本人森空岛 App 扫码，每个 QQ 仅绑定一个角色。",
+        else "请用本人森空岛客户端扫码，每个 QQ 仅绑定一个角色。",
         24,
         MUTED,
     )
@@ -169,7 +169,7 @@ def status(role, waiting=False):
 def subscription(enabled):
     c = Canvas(1280, 490, {})
     header(
-        c, "公告订阅", "终末地 · 官网公告", "NEWS", "当前会话", "已订阅" if enabled else "未订阅"
+        c, "公告订阅", "终末地 · 官网公告", "公告", "当前会话", "已订阅" if enabled else "未订阅"
     )
     c.panel(268, 154)
     c.text(74, 321, "/ef 公告 取消" if enabled else "/ef 公告 订阅", 32, BLUE, True)
@@ -183,7 +183,7 @@ async def news(art, items):
 
     def render():
         c = Canvas(1376, 320 + len(items) * 230, images)
-        header(c, "终末地公告", "明日方舟 · 终末地官网", "NEWS")
+        header(c, "终末地公告", "明日方舟 · 终末地官网", "公告")
         for i, item in enumerate(items):
             y = 266 + 230 * i
             c.panel(y, 210)
@@ -215,7 +215,7 @@ async def ledger(art, role, reports, title, page, command):
             258 + math.ceil(len(r["changes"][offset : offset + 18]) / 2) * 56 for r, offset in rows
         ]
         c = Canvas(WIDTH, 315 + sum(heights), images)
-        header(c, title, identity(role), "LEDGER")
+        header(c, title, identity(role), "资源流水")
         y = 266
         for (r, offset), h in zip(rows, heights):
             c.panel(y, h - 20)

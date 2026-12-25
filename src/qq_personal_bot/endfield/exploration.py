@@ -53,7 +53,7 @@ LEVELS = {
 def daily(role, data, page):
     paginate([], page, 1)
     c = Canvas(1280, 816, {})
-    header(c, "日常进度", identity(role), "DAILY")
+    header(c, "日常进度", identity(role), "日常")
     c.panel(266, 484)
     section(c, 312, "今日概览", "预计回满  " + date((data.get("dungeon") or {}).get("maxTs")))
     for i, (name, value, note) in enumerate(stats(data, {})[:4]):
@@ -135,7 +135,7 @@ def _render(role, data, images, rows, portion, page, pages):
     totals, rate = summary(rows)
     height = 710 + 93 * len(portion) + 74 * len(by_area) if portion else 820
     c = Canvas(WIDTH, height, images)
-    header(c, "地区探索", identity(role), "EXPLORE", "总体收集度", rate)
+    header(c, "地区探索", identity(role), "探索", "总体收集度", rate)
     c.panel(266, 240)
     section(c, 317, "探索总览", "6 类收集要素")
     c.box(66, 361, 1468, 119, PAPER, 16)

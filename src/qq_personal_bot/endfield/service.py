@@ -55,7 +55,7 @@ def parse(raw):
     expanded = ALIASES.get(cmd, cmd).split() + parts
     kind = expanded[0]
     args = " ".join(expanded[1:])
-    # 账号默认合并全部页面，显式指定页码时只发该页。
+    # 账号默认输出一张全员长图，显式指定页码时只发该页。
     if page is None and kind != "账号":
         page = 1
     if kind in ("影拓", "回响") and (m := re.fullmatch(r"历史 (\d{1,4})", args)):
@@ -172,6 +172,7 @@ class Service:
                     detail = await self.client.card(account)
                 except (httpx.HTTPError, Notice):
                     pass
+            await self.catalog.localize(payload, detail)
             return await challenge.card(self.art, role, kind, payload, args, detail, page)
         if (
             (kind == "奖章" and args != "缺章")
@@ -180,6 +181,8 @@ class Service:
         ):
             raise Notice("每个 QQ 仅查询自己的角色，请查看 /ef 帮助。")
         detail = await self.client.card(account)
+        if kind not in {"日常", "档案", "奖章"}:
+            await self.catalog.localize(detail)
         if kind == "探索":
             return await exploration.explore(self.art, role, detail, page)
         if kind == "日常":

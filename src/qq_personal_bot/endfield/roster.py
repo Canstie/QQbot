@@ -1,4 +1,4 @@
-"""账号总览按 10 人分图，干员详情等查询保留原分页。"""
+"""账号总览默认一张完整长图，指定页码时按 10 人分图。"""
 
 from __future__ import annotations
 
@@ -8,10 +8,14 @@ import re
 import time
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
+
+from PIL import Image, ImageDraw
 
 from qq_personal_bot.weizhu.renderer import font
 
 from .graphics import BLUE, DARK, GOLD, INK, MUTED, PAPER, SOFT, WHITE, Canvas, plain
+from .localization import matches
 from .store import Notice
 from .views import date, masked_uid, paginate, show
 
@@ -45,7 +49,10 @@ def semantic(data):
 
 
 def rarity(data):
-    m = re.search(r"[1-6]", semantic(data.get("rarity")))
+    raw = data.get("rarity")
+    m = re.search(r"[1-6]", semantic(raw))
+    if not m and isinstance(raw, dict):
+        m = re.search(r"[1-6]", plain(raw.get("key")))
     return int(m.group()) if m else 0
 
 
@@ -168,13 +175,13 @@ def _header(c, role, detail, total, balances, kind):
     name = base.get("name") or role.name
     c.box(34, 45, 1756, 231, GOLD, 21)
     c.box(34, 34, 1756, 232, DARK, 21)
-    c.text(1752, 202, "ENDMIN", 127, "#313233", True, "rm")
+    c.text(1740, 199, "管理员", 109, "#313233", True, "rm")
     c.box(82, 80, 144, 144, "#414346", 24, "#525557")
     if not c.picture(base.get("avatarUrl"), 86, 84, 136, r=21, cover=True):
         c.text(154, 149, plain(name)[:1], 66, WHITE, True, "mm")
-    c.text(257, 86, "E N D F I E L D    /    S K L A N D", 22, "#a1a4a6", True)
+    c.text(257, 86, "明日方舟：终末地  /  森空岛", 22, "#a1a4a6", True)
     c.text(255, 141, name, 62, WHITE, True, limit=950)
-    line = f"UID {masked_uid(role)}  ·  国服  ·  权限等级 {show(base.get('level'))}  ·  探索等级 {show(base.get('worldLevel'))}"
+    line = f"角色编号 {masked_uid(role)}  ·  国服  ·  权限等级 {show(base.get('level'))}  ·  探索等级 {show(base.get('worldLevel'))}"
     c.text(257, 208, line, 27, "#c2c4c6", limit=960)
     c.box(1575, 77, 164, 48, DARK, 8, "#595b5b")
     count = base.get("charNum") if kind == "账号" else None
@@ -192,6 +199,22 @@ def _header(c, role, detail, total, balances, kind):
         c.text(x + 20, 407, note, 16, SOFT, limit=209)
 
 
+@lru_cache(maxsize=4)
+def _mastery(lit):
+    """左一、右二的蜂巢。9 级全暗，专精 1 至 3 依次点亮。"""
+    scale = 4
+    icon = Image.new("RGBA", (56 * scale, 29 * scale))
+    draw = ImageDraw.Draw(icon)
+    draw.rounded_rectangle(
+        (0, 0, icon.width - 1, icon.height - 1), radius=14 * scale, fill="#b6babc"
+    )
+    for index, (cx, cy) in enumerate(((20, 14.5), (30.5, 8.5), (30.5, 20.5))):
+        draw.regular_polygon(
+            (cx * scale, cy * scale, 6.6 * scale), 6, fill=WHITE if index < lit else "#595e60"
+        )
+    return icon.resize((56, 29), Image.Resampling.LANCZOS)
+
+
 def _skill(c, x, y, slot, skill, level, fallback):
     color = element(skill["property"])[1] if skill.get("property") else fallback
     c.d.ellipse((x - 31, y - 31, x + 31, y + 31), fill=WHITE, outline="#e2e6e8")
@@ -202,14 +225,12 @@ def _skill(c, x, y, slot, skill, level, fallback):
         c.text(
             x, y, SKILL_TYPES[slot][0] if skill or level is not None else "—", 21, WHITE, True, "mm"
         )
-    c.box(x - 28, y + 35, 56, 28, "#485157" if level is not None else "#ced4d7", 14)
-    if num(level) > 9:
-        for j in range(3):
-            cx = x + 13 * (j - 1)
-            cy = y + 49
-            c.d.regular_polygon((cx, cy, 6), 6, fill=GOLD if j < num(level) - 9 else "#838d94")
+    if num(level) >= 9:
+        icon = _mastery(min(3, num(level) - 9))
+        c.image.paste(icon, (x - 28, y + 35), icon)
     else:
-        c.text(x, y + 48, f"Lv{level}" if level is not None else "—", 15, WHITE, True, "mm")
+        c.box(x - 28, y + 35, 56, 28, "#485157" if level is not None else "#ced4d7", 14)
+        c.text(x, y + 48, f"{level}级" if level is not None else "—", 15, WHITE, True, "mm")
 
 
 def _operator(c, op, y, kind, height):
@@ -226,7 +247,7 @@ def _operator(c, op, y, kind, height):
     stars = rarity(info)
     if stars:
         x = c.badge(x, y + 29, f"{stars}★", RARITY.get(stars, BLUE), WHITE)
-    c.badge(x, y + 29, "Lv." + show(raw.get("level")), "#41474c", WHITE)
+    c.badge(x, y + 29, show(raw.get("level")) + "级", "#41474c", WHITE)
     c.box(187, y + 52, 76, 28, WHITE, 7)
     c.d.regular_polygon((199, y + 66, 7), 4, rotation=45, fill=color)
     c.text(213, y + 65, elem, 16, MUTED, True, limit=45)
@@ -254,7 +275,7 @@ def _operator(c, op, y, kind, height):
     c.text(
         604,
         y + 76,
-        f"Lv.{show(weapon.get('level'))} · 潜能 {show(weapon.get('refineLevel'))}",
+        f"{show(weapon.get('level'))}级 · 潜能 {show(weapon.get('refineLevel'))}",
         16,
         MUTED,
         True,
@@ -287,7 +308,8 @@ def _operator(c, op, y, kind, height):
         if kind in ("技能", "干员"):
             text.append(
                 "  /  ".join(
-                    f"{s.get('name') or SKILL_TYPES[i]} Lv.{show(lv)}"
+                    f"{s.get('name') or SKILL_TYPES[i]} "
+                    + (f"专精{num(lv) - 9}" if num(lv) > 9 else f"{show(lv)}级")
                     for i, (s, lv) in enumerate(op.skills)
                 )
             )
@@ -361,7 +383,7 @@ async def card(art, client, account, detail, kind, args, page):
     rows = [
         Operator.read(row)
         for row in detail.get("chars") or []
-        if not args or args.casefold() in plain((row.get("charData") or {}).get("name")).casefold()
+        if not args or matches(row.get("charData") or {}, args)
     ]
     if args and not rows:
         raise Notice("未找到匹配的已拥有干员，请检查干员名称。")
@@ -369,7 +391,7 @@ async def card(art, client, account, detail, kind, args, page):
     size = ACCOUNT_PAGE_SIZE if kind == "账号" else DETAIL_PAGE_SIZE
     if page is None:
         selected = rows
-        pages = max(1, math.ceil(len(rows) / size))
+        page = pages = 1
     else:
         selected, pages = paginate(rows, page, size)
     icons = [
@@ -381,23 +403,16 @@ async def card(art, client, account, detail, kind, args, page):
     else:
         images, balances = await art.collect(icons), {}
 
-    def draw(operators, number):
-        return render(
-            account.role,
-            detail,
-            operators,
-            images,
-            balances,
-            len(rows),
-            kind,
-            number,
-            pages,
-            (kind + " " + args).strip(),
-        )
-
-    if page is not None:
-        return await asyncio.to_thread(draw, selected, page)
-    # 全部页面共享同一次角色、素材和余额查询。逐页绘制，内存中只保留编码后的图片。
-    return [
-        await asyncio.to_thread(draw, rows[i * size : (i + 1) * size], i + 1) for i in range(pages)
-    ]
+    return await asyncio.to_thread(
+        render,
+        account.role,
+        detail,
+        selected,
+        images,
+        balances,
+        len(rows),
+        kind,
+        page,
+        pages,
+        (kind + " " + args).strip(),
+    )

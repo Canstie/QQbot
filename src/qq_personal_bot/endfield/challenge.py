@@ -6,6 +6,7 @@ import re
 import time
 
 from .graphics import BLUE, INK, MUTED, PAPER, SOFT, WHITE, Canvas
+from .localization import matches as matches_name
 from .roster import num
 from .store import Notice
 from .views import DARK_BAR, WIDTH, date, footer, header, identity, paginate, section, show
@@ -43,7 +44,7 @@ def select(kind, data, selector):
     if selector.isdecimal() and len(selector) <= 4:
         matches = rows[int(selector) - 1 : int(selector)] if int(selector) > 0 else []
     else:
-        matches = [r for r in rows if selector in str(r.get("name") or "")]
+        matches = [r for r in rows if matches_name(r, selector)]
     if len(matches) != 1:
         raise Notice(f"请用 /ef {kind} 历史 查看序号后再查询。")
     return rows, matches[0]
@@ -122,7 +123,7 @@ def portraits(c, x, y, width, size, row, roster):
         if not c.picture(avatar, left + 1, y + 1, size - 2, cover=True):
             c.text(left + size // 2, y + size // 2, name, 18, MUTED, True, "mm", size - 5)
         if level is not None:
-            c.badge(left + 1, y + size - 9, "Lv." + str(level), DARK_BAR, WHITE, 13, 58, 20)
+            c.badge(left + 1, y + size - 9, str(level) + "级", DARK_BAR, WHITE, 13, 58, 20)
 
 
 def stars(c, x, y, n, lit="#fff89c"):
@@ -159,7 +160,7 @@ def history(kind, role, rows, images, page, pages):
         c,
         "战争回响 · 历史" if war else "影拓丰碑 · 历史",
         identity(role),
-        "HISTORY",
+        "历史记录",
         color=BLUE if war else ORANGE,
     )
     c.panel(266, c.h - 332)
@@ -232,7 +233,7 @@ def echoes(role, row, weeks, awards, images, roster, page, pages, command):
         c,
         "战争回响 · " + show(row.get("name")),
         state + " · " + identity(role),
-        "ECHOES",
+        "战争回响",
         "赛季星数",
         show(row.get("stars")),
         BLUE,
@@ -297,7 +298,7 @@ def boss(c, y, i, group, levels, records, roster):
         c.box(x, y + 82, step - 7, 74, color, 11)
         enemy = max([num(e.get("level")) for e in d.get("enemies") or []], default=0)
         c.text(x + step // 2 - 4, y + 103, name, 24, WHITE if ok else SOFT, True, "mm", step - 9)
-        detail = f"Lv.{enemy}" if enemy else ("已通关" if ok else "未通关")
+        detail = f"{enemy}级" if enemy else ("已通关" if ok else "未通关")
         c.text(
             x + step // 2 - 4, y + 135, detail, 16, "#dbe0e3" if ok else SOFT, False, "mm", step - 9
         )
@@ -329,7 +330,7 @@ def monument(role, row, groups, themes, images, roster, page, pages, command):
         c,
         "影拓丰碑 · " + show(row.get("name")),
         desc + " · " + identity(role),
-        "MONUMENT",
+        "影拓丰碑",
         color=ORANGE,
     )
     c.picture(medal(row), 1375, 72, 134, 134, 0)

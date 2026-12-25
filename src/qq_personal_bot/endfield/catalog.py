@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 
 from .art import SPRITES, item_icon
+from .localization import Names, pending
 from .store import Notice
 
 ROOT = "https://data.akedata.wiki/"
@@ -330,6 +331,60 @@ class Catalog:
         self.root = root
         self.http = http
         self.lock = asyncio.Lock()
+        self.names = None
+        self.names_version = None
+        self.check_names_at = 0
+
+    async def _versions(self):
+        manifest = await self.fetch("manifest.json")
+        return manifest["latest"], {
+            row["id"]: row["tableCfgPath"].strip("/") for row in manifest["versions"]
+        }
+
+    async def _tables(self, base, names):
+        tables = {}
+        for i in range(0, len(names), 3):
+            batch = names[i : i + 3]
+            values = await asyncio.gather(
+                *(self.fetch(f"{base}/{n}.json") for n in batch), return_exceptions=True
+            )
+            for name, value in zip(batch, values):
+                if isinstance(value, BaseException):
+                    raise value
+                tables[name] = value
+        return tables
+
+    async def _refresh_names(self):
+        async with self.lock:
+            if time.monotonic() < self.check_names_at:
+                return
+            try:
+                async with asyncio.timeout(25):
+                    latest, versions = await self._versions()
+                    if self.names_version != latest:
+                        names = (
+                            "CharGrowthTable",
+                            "ItemTable",
+                            "I18nTextTable_CN",
+                            "I18nTextTable_EN",
+                        )
+                        tables = await self._tables(versions[latest], names)
+                        self.names = await asyncio.to_thread(Names.build, tables, alias)
+                        self.names_version = latest
+                self.check_names_at = time.monotonic() + 21600
+            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                # 静态资料暂不可用时继续用已加载的词表或原名，不影响个人数据出图。
+                self.check_names_at = time.monotonic() + 60
+
+    async def localize(self, *payloads):
+        """仅在出现英文游戏名词时读取同版本国服文本表。"""
+        fields = [pair for data in payloads for pair in pending(data)]
+        if not fields:
+            return
+        if time.monotonic() >= self.check_names_at:
+            await self._refresh_names()
+        if self.names:
+            self.names.apply(fields)
 
     async def fetch(self, relative):
         if not re.fullmatch(r"[a-zA-Z0-9_./@-]+", relative) or ".." in relative:
@@ -358,10 +413,8 @@ class Catalog:
 
     async def report(self, kind, detail=None):
         async with self.lock:
-            manifest = await self.fetch("manifest.json")
-            latest = manifest["latest"]
+            latest, versions = await self._versions()
             version = latest.split("@")[0]
-            versions = {row["id"]: row["tableCfgPath"].strip("/") for row in manifest["versions"]}
             base = versions[latest]
             if kind == "档案":
                 count = (detail.get("base") or {}).get("docNum")
@@ -372,16 +425,7 @@ class Catalog:
                 ids = archive_groups(items, categories)
                 return {"version": version, "count": int(count), "groups": Counter(ids.values())}
             names = GROWTH if kind == "养成统计" else ("AchievementTable", "I18nTextTable_CN")
-            tables = {}
-            for i in range(0, len(names), 3):
-                batch = names[i : i + 3]
-                values = await asyncio.gather(
-                    *(self.fetch(f"{base}/{n}.json") for n in batch), return_exceptions=True
-                )
-                for name, value in zip(batch, values):
-                    if isinstance(value, BaseException):
-                        raise value
-                    tables[name] = value
+            tables = await self._tables(base, names)
             if kind == "养成统计":
                 return dict(version=version, **await asyncio.to_thread(investment, tables, detail))
             old = None

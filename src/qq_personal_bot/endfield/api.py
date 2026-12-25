@@ -116,6 +116,7 @@ class Client:
             headers = skland.build_sign(
                 key, path, query, cred, web_timestamp=int(time.time()) + delta
             )
+            headers["Accept-Language"] = "zh-CN,zh;q=0.9"
             resp = await self.http.get(skland.ZONAI + path, params=params, headers=headers)
             payload = {} if resp.status_code == 401 else resp.json()
             if resp.status_code == 401 or payload.get("code") in skland.AUTH_CODES:

@@ -41,7 +41,7 @@ async def archive(art, role, report, page):
     def render():
         n, total = report["count"], sum(groups.values())
         c = Canvas(WIDTH, 950 if total else 600, images)
-        header(c, "档案收集进度", identity(role), "ARCHIVE", "完成率", percent(n, total))
+        header(c, "档案收集进度", identity(role), "档案", "完成率", percent(n, total))
         c.panel(266, 267)
         metrics(
             c,
@@ -88,7 +88,7 @@ async def archive(art, role, report, page):
         footer(
             c,
             "已获得  森空岛 · 全库分类为公开目录，暂无个人逐篇记录",
-            "AKEData  v" + report["version"] if total else "",
+            "资料版本  " + report["version"] if total else "",
         )
         return c.png()
 
@@ -115,7 +115,7 @@ def _medals(role, report, page, pages, chosen, images):
         c,
         title,
         identity(role) if personal else "全库总览   ·   版本新增",
-        "MEDALS",
+        "蚀刻章",
         color="#b39b57",
         height=307,
     )
@@ -175,7 +175,7 @@ def _medals(role, report, page, pages, chosen, images):
         y += 127 + 183 * len(batch)
     footer(
         c,
-        ("进度  森空岛  ·  " if personal else "") + "图鉴  AKEData  v" + report["version"],
+        ("进度  森空岛  ·  " if personal else "") + "图鉴版本  " + report["version"],
         "本页展示 " + str(len(chosen)) + " 枚",
         page,
         pages,
@@ -198,7 +198,7 @@ async def growth(art, role, report, page):
         h = 575 + sum(116 + math.ceil(len(rows) / 4) * 119 for _, rows in groups)
         c = Canvas(WIDTH, h, images)
         header(
-            c, "养成投入统计", identity(role), "GROWTH", "已统计干员", str(len(report["operators"]))
+            c, "养成投入统计", identity(role), "养成", "已统计干员", str(len(report["operators"]))
         )
         c.panel(266, 225)
         metrics(
@@ -235,7 +235,7 @@ async def growth(art, role, report, page):
                 c.text(x + 106, t + 31, name, 21, MUTED, True, limit=238)
                 c.text(x + 106, t + 71, f"{amount:,}", 28, BLUE, True, limit=232)
             y += step
-        footer(c, "数据来源  森空岛 · AKEData  v" + report["version"], "", page, pages, "养成统计")
+        footer(c, "数据来源  森空岛 · 资料版本  " + report["version"], "", page, pages, "养成统计")
         return c.png()
 
     return await asyncio.to_thread(render)

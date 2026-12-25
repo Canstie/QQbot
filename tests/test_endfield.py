@@ -16,6 +16,7 @@ from PIL import Image
 
 from qq_personal_bot.endfield import api, art, catalog, exploration, official, roster, views
 from qq_personal_bot.endfield import challenge as battles
+from qq_personal_bot.endfield.graphics import Canvas
 from qq_personal_bot.endfield.service import Service, days_for, parse
 from qq_personal_bot.endfield.store import Account, Notice, Role, Store
 from qq_personal_bot.settings import AppSettings
@@ -97,6 +98,7 @@ async def test_onebot_login_and_query(svc, monkeypatch, private):
         paths.append(path)
         if path.startswith("/api/v1/game"):
             assert req.headers["cred"] == "cred"
+            assert req.headers["Accept-Language"].startswith("zh-CN")
             assert req.headers["sign"] and req.headers["platform"] == "3"
             assert "sk-game-role" not in req.headers
         if path.endswith("/detail"):
@@ -191,26 +193,17 @@ async def test_onebot_login_and_query(svc, monkeypatch, private):
     assert qr["message"][1].type == "image"
     assert qr["message"][1].data["file"].startswith("base64://iVBOR")
     assert ROLE.name in result["message"].extract_plain_text()
-    bot.send_group_msg.reset_mock()
+    route.reset_mock()
     await run("/ef 账号", private)
-    bot.call_api.assert_awaited_once()
-    api_name = bot.call_api.await_args.args[0]
-    params = bot.call_api.await_args.kwargs
-    if private:
-        assert api_name == "send_private_forward_msg" and params["user_id"] == DM.user_id
-        assert "group_id" not in params
-    else:
-        assert api_name == "send_group_forward_msg" and params["group_id"] == GROUP.group_id
-        assert "user_id" not in params
-    assert len(params["messages"]) == 4
-    for index, node in enumerate(params["messages"], 1):
-        assert node["type"] == "node" and node["data"]["user_id"] == str(DM.bot_id)
-        label, image = node["data"]["content"]
-        assert f"第 {index}/4 页" in label["data"]["text"]
-        assert image["type"] == "image"
-        raw = base64.b64decode(image["data"]["file"].removeprefix("base64://"), validate=True)
-        assert Image.open(BytesIO(raw)).size == (1824, 2031 if index < 4 else 1491)
-    bot.send_group_msg.assert_not_awaited()
+    bot.call_api.assert_not_awaited()
+    route.assert_awaited_once()
+    sent = route.await_args.kwargs
+    assert sent["user_id" if private else "group_id"] == (DM.user_id if private else GROUP.group_id)
+    (image,) = sent["message"]
+    assert image.type == "image"
+    raw = base64.b64decode(image.data["file"].removeprefix("base64://"), validate=True)
+    assert Image.open(BytesIO(raw)).size == (1824, 5541)
+    bot.send_group_msg.reset_mock()
     await run("/zmd 日常")
     assert paths.count(api.CARD + "detail") == 2
     assert bot.send_group_msg.await_count == 1
@@ -593,14 +586,14 @@ async def test_artwork_cache_allowlist_and_fallback(svc, tmp_path):
         svc.client.balances = AsyncMock(return_value={1: 1, 2: 100, 3: 0})
         await svc.handle(GROUP, "账号")
         svc.send.assert_awaited_once()
-        pages = svc.send.await_args.args[2]
-        assert len(pages) == 4
-        for png in pages:
-            assert Image.open(BytesIO(png)).getpixel((122, 630)) == (255, 0, 0)
+        image = Image.open(BytesIO(svc.send.await_args.args[2]))
+        assert image.size == (1824, 5541)
+        for i in range(36):
+            assert image.getpixel((122, 630 + 135 * i)) == (255, 0, 0)
         svc.client.card.assert_awaited_once_with(ACCOUNT)
         svc.client.balances.assert_awaited_once_with(ACCOUNT)
         await svc.handle(DM, "账号 第4页")
-        assert svc.send.await_args.args[2] == pages[-1]
+        assert Image.open(BytesIO(svc.send.await_args.args[2])).size == (1824, 1491)
         assert svc.client.balances.await_count == 2
         assert svc.send.await_args.args[0] == DM
         assert ROLE.uid not in views.identity(ROLE) and ROLE.role[-4:] in views.identity(ROLE)
@@ -612,7 +605,7 @@ async def test_artwork_cache_allowlist_and_fallback(svc, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count", [0, 1, 10, 11, 20, 36, 51])
-async def test_account_pages_include_all_in_order(svc, monkeypatch, count):
+async def test_account_renders_all_once_in_order(svc, monkeypatch, count):
     heroes = [{**CHAR, "level": i + 1} for i in range(count)]
     detail = {**DETAIL, "chars": heroes}
     svc.art.collect = AsyncMock(return_value={})
@@ -620,29 +613,18 @@ async def test_account_pages_include_all_in_order(svc, monkeypatch, count):
     drawn = []
 
     def capture(role, payload, ops, images, balances, total, kind, page, pages, command):
-        assert total == count and len(ops) <= 10
+        assert total == count == len(ops)
         assert balances == {1: 3} and payload is detail
-        assert page == len(drawn) + 1 and pages == max(1, (count + 9) // 10)
+        assert page == pages == 1
         drawn.append([op.raw["level"] for op in ops])
         return b"png"
 
     monkeypatch.setattr(roster, "render", capture)
     result = await roster.card(svc.art, svc.client, ACCOUNT, detail, "账号", "", None)
-    assert len(result) == max(1, (count + 9) // 10)
+    assert result == b"png" and len(drawn) == 1
     assert [level for section in drawn for level in section] == list(range(count, 0, -1))
     svc.art.collect.assert_awaited_once()
     svc.client.balances.assert_awaited_once_with(ACCOUNT)
-
-
-@pytest.mark.asyncio
-async def test_account_forward_missing_confirmation_no_automatic_resend(monkeypatch):
-    bot = Mock()
-    bot.call_api = AsyncMock(return_value={})
-    monkeypatch.setattr(plugin, "get_bot", lambda _: bot)
-    with pytest.raises(Notice, match="第1页"):
-        await plugin.send(GROUP, "", [b"one", b"two"])
-    bot.call_api.assert_awaited_once()
-    bot.send_group_msg.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -778,3 +760,109 @@ async def test_balance_lookup_partial_failure(svc):
 
     svc.client._currency_page = currency
     assert await svc.client.balances(ACCOUNT) == {1: 0}
+
+
+@pytest.mark.parametrize("level", [9, 10, 11, 12])
+def test_skill_mastery_three_hexagons(level):
+    canvas = Canvas(100, 125, {})
+    roster._skill(canvas, 50, 43, 0, {}, str(level), "#959899")
+    centers = [(42, 92), (52, 86), (52, 98)]
+    colors = [canvas.image.getpixel(xy) for xy in centers]
+    assert sum(min(rgb) > 245 for rgb in colors) == level - 9
+    assert sum(max(rgb) < 110 for rgb in colors) == 12 - level
+
+
+@pytest.mark.asyncio
+async def test_english_game_labels_render_in_chinese_before_filtering(svc, monkeypatch):
+    vocab = {
+        "1": ("Rossi", "洛茜"),
+        "2": ("Sweet Deal", "甜美交易"),
+        "3": ("Bonekrusha", "碾骨"),
+        "4": ("The Endministrator", "管理员"),
+        "5": ("Cycle of Wariness Ⅱ", "警觉轮换Ⅱ"),
+        "6": ("Season of Wariness", "警觉赛季"),
+        "7": ("Glaiver File: Yinglung", "长刃记录：应龙"),
+        "8": ("Despot Weaponized", "暴君武装"),
+        "9": ("Rossi", "洛溪"),
+    }
+    tables = {
+        "manifest.json": {"latest": "1", "versions": [{"id": "1", "tableCfgPath": "cn"}]},
+        "cn/CharGrowthTable.json": {"hero": {"name": {"id": 1}, "engName": "Rossi"}},
+        "cn/ItemTable.json": {"sword": {"name": {"id": 2}}},
+        "cn/I18nTextTable_CN.json": {i: v[1] for i, v in vocab.items()},
+        "cn/I18nTextTable_EN.json": {i: v[0] for i, v in vocab.items()},
+    }
+    svc.catalog.fetch = AsyncMock(side_effect=tables.__getitem__)
+    svc.db.bind(DM, ACCOUNT)
+    detail = {
+        "base": {"name": "Rossi", "mainMission": {"description": "The Endministrator"}},
+        "chars": [
+            {
+                "charData": {
+                    "name": "Rossi",
+                    "id": catalog.alias("hero"),
+                    "profession": {"value": "Vanguard"},
+                    "weaponType": "Arts Unit",
+                    "property": {"value": "Cryo"},
+                    "skills": [{"type": "Battle Skill", "name": "Basic Attack"}],
+                },
+                "weapon": {
+                    "weaponData": {"name": "Alternate weapon", "id": catalog.alias("sword")}
+                },
+                "bodyEquip": {"equipData": {"suit": {"name": "Bonekrusha"}}},
+            }
+        ],
+    }
+    svc.art.collect = AsyncMock(return_value={})
+    svc.client.card = AsyncMock(return_value=detail)
+    output = []
+    draw = Canvas.text
+
+    def capture(c, x, y, value, *args, **kwargs):
+        output.append(str(value))
+        draw(c, x, y, value, *args, **kwargs)
+
+    monkeypatch.setattr(Canvas, "text", capture)
+    await svc.handle(GROUP, "干员 洛茜")
+    text = " ".join(output)
+    assert all(
+        word in text
+        for word in (
+            "Rossi",
+            "洛茜",
+            "管理员",
+            "碾骨",
+            "甜美交易",
+            "先锋",
+            "施术单元",
+            "寒冷",
+            "普攻",
+        )
+    )
+    assert not any(
+        word in text for word in ("Sweet Deal", "Lv.", "UID", "ENDMIN", "Vanguard", "Cryo")
+    )
+    assert svc.send.await_args.args[2].startswith(b"\x89PNG")
+    await svc.handle(GROUP, "干员 rossi")
+    assert svc.send.await_args.args[2].startswith(b"\x89PNG")
+    war = {
+        "seasons": [{"name": "Season of Wariness", "weeks": [{"name": "Cycle of Wariness II"}]}],
+        "achieves": [{"name": "Glaiver File: Yinglung"}],
+    }
+    monument = {"indieHardGroups": [{"name": "Despot Weaponized"}]}
+    await svc.catalog.localize(war, monument)
+    assert battles.select("回响", war, "警觉")[1]["weeks"][0]["name"] == "警觉轮换Ⅱ"
+    assert war["achieves"][0]["name"] == "长刃记录：应龙"
+    assert battles.select("影拓", monument, "暴君")[1]["name"] == "暴君武装"
+    assert battles.select("影拓", monument, "despot")[1]["name"] == "暴君武装"
+    assert svc.catalog.fetch.await_count == len(tables)
+
+
+@pytest.mark.asyncio
+async def test_game_names_offline_keep_originals(svc):
+    svc.catalog.fetch = AsyncMock(side_effect=httpx.ConnectError("offline"))
+    await svc.catalog.localize(DETAIL)
+    svc.catalog.fetch.assert_not_awaited()
+    data = {"chars": [{"charData": {"name": "Unknown", "profession": "Guard"}}]}
+    await svc.catalog.localize(data)
+    assert data["chars"][0]["charData"] == {"name": "Unknown", "profession": "近卫"}
