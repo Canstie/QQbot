@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from .art import SPRITES, item_icon
 from .store import Notice
 
 ROOT = "https://data.akedata.wiki/"
@@ -37,59 +38,113 @@ def translated(row, strings, default):
     return strings.get(str(name.get("id"))) or name.get("text") or default
 
 
-def archive_ids(table):
-    ids = set()
+def archive_groups(table, categories):
+    groups = {}
     for key, row in table.items():
-        if row["type"] not in ("text", "multi_media", "document"):
+        kind = row.get("type")
+        if kind not in ("text", "multi_media", "document"):
             continue
         base, _, suffix = key.rpartition("_")
-        ids.add(base if base in VARIANTS and suffix in ("1", "2", "3") else key)
-    return ids
+        if base in VARIANTS and suffix in ("1", "2", "3"):
+            key = base
+        groups[key] = (kind, categories.get(row.get("firstLvId"), {}).get("categoryId"))
+    return groups
+
+
+CATEGORIES = {
+    "adv": "地区",
+    "bat": "技艺",
+    "event": "活动",
+    "fac": "建设",
+    "growth": "锤炼",
+    "hide": "奇想",
+    "quest": "章节",
+    "social": "社交",
+}
+
+
+def medal_icon(key, level, plated=False):
+    suffix = "_plating" if plated else ""
+    return f"{SPRITES}medaliconbig/{key}_lv{level:02d}{suffix}.png"
 
 
 def medals(tables, detail=None, old=None):
     strings = tables["I18nTextTable_CN"]
     items = tables["AchievementTable"]
-    if detail is None:
-        lines = [
-            f"全库 {len(items)} 枚    可镀层 {sum(bool(i.get('canBePlated')) for i in items.values())} 枚"
-        ]
-        if old:
-            new = [translated(v, strings, k) for k, v in items.items() if k not in old]
-            lines += [f"本版本新增 {len(new)} 枚", *new]
-        else:
-            lines += ["暂无上一版本对照"]
-        return lines
-    achieve = detail.get("achieve") or {}
-    records = achieve.get("achieveMedals")
-    if not isinstance(records, list) or (not records and int(achieve.get("count") or 0)):
+    personal = detail is not None
+    achieve = (detail or {}).get("achieve") or {}
+    records = achieve.get("achieveMedals", [] if not personal else None)
+    if not isinstance(records, list) or int(achieve.get("count") or 0) > len(records):
         raise Notice("森空岛未提供完整奖章列表。")
     owned = {str((r.get("achievementData") or {}).get("id")): r for r in records}
-    missing = []
-    upgrade = []
-    plating = []
-    for k, row in items.items():
-        name = translated(row, strings, k)
-        entry = owned.get(alias(k)) or owned.get(k)
-        if not entry:
-            missing.append(name)
-            continue
-        current = int(entry.get("level") or 1) + int(row.get("initLevel") or 1) - 1
-        highest = max(map(int, row.get("levelInfos") or [current]))
-        if row.get("canBeUpgraded") and current < highest:
-            upgrade.append(f"{name}  {current} / {highest}")
-        if row.get("canBePlated") and not entry.get("isPlated"):
-            plating.append(name)
-    matched = len(items) - len(missing)
-    if matched < len(records):
+    groups = (
+        {"未获得": [], "未升满": [], "未镀层": []}
+        if personal
+        else {"本版本新增" if old else "全库奖章": []}
+    )
+    ranks = Counter()
+    icons = []
+
+    def title(field):
+        field = field or {}
+        return strings.get(str(field.get("id"))) or field.get("text") or ""
+
+    for key, row in items.items():
+        entry = owned.get(alias(key)) or owned.get(key)
+        init = int(row.get("initLevel") or 1)
+        level = init + int((entry or {}).get("level") or 1) - 1
+        levels = row.get("levelInfos") or {}
+        highest = max(map(int, levels or [init]))
+        if entry or not personal:
+            ranks[level] += 1
+            info = (entry or {}).get("achievementData") or {}
+            plated = bool((entry or {}).get("isPlated"))
+            url = info.get(
+                "platedIcon"
+                if plated
+                else {2: "reforge2Icon", 3: "reforge3Icon"}.get(level - init + 1, "initIcon")
+            )
+            icons.append(
+                (int((entry or {}).get("obtainTs") or 0), url or medal_icon(key, level, plated))
+            )
+        targets = []
+        if not personal:
+            if not old or key not in old:
+                targets.append((next(iter(groups)), init))
+        elif not entry:
+            targets.append(("未获得", init))
+        else:
+            if row.get("canBeUpgraded") and level < highest:
+                targets.append(("未升满", level + 1))
+            if row.get("canBePlated") and not entry.get("isPlated"):
+                targets.append(("未镀层", level))
+        for group, goal in targets:
+            step = levels.get(str(goal), {})
+            conditions = row.get("plateConditions") if group == "未镀层" else step.get("conditions")
+            tags = [CATEGORIES.get(key.split("_")[1] if "_" in key else "", "其他") + "奖章"]
+            if row.get("canBePlated"):
+                tags.append("可镀层")
+            if row.get("canBeUpgraded"):
+                tags.append(f"{level} / {highest}" if group == "未升满" else "可升级")
+            groups[group].append(
+                {
+                    "name": translated(row, strings, key),
+                    "tags": tags,
+                    "desc": title(step.get("completeDesc")) or title(row.get("desc")),
+                    "goal": "  ·  ".join(title(c.get("desc")) for c in conditions or []),
+                    "icon": medal_icon(key, goal),
+                }
+            )
+    if sum(ranks.values()) < len(records):
         raise Notice("部分奖章无法匹配当前版本，暂不列出缺章，请稍后重试。")
-    return [
-        f"已有 {matched} / {len(items)}    待升级 {len(upgrade)}    未镀层 {len(plating)}",
-        f"未获得 {len(missing)} 枚",
-        *missing,
-        *[f"待升级  {x}" for x in upgrade],
-        *[f"未镀层  {x}" for x in plating],
-    ]
+    return {
+        "personal": personal,
+        "total": len(items),
+        "ranks": ranks,
+        "groups": groups,
+        "plate": sum(bool(v.get("canBePlated")) for v in items.values()),
+        "icons": [url for _, url in sorted(icons, reverse=True)[:10]],
+    }
 
 
 def _lookup(table, *ids):
@@ -239,21 +294,28 @@ def investment(tables, detail):
                     add(row["breakItemList"], row["breakthroughGold"])
         elif weapon:
             skipped += 1
-        totals.append((materials["item_gold"] - before, info.get("name") or "未知干员"))
-    lines = [
-        f"干员 {len(chars)} 人    折金票 {materials.pop('item_gold', 0):,}",
-        f"干员经验 {exp:,}    武器经验 {weapon_exp:,}",
-        "按现有等级、突破、节点、技能与在用武器估算",
-        "不含库存、潜能、精炼、装备和等级内溢出经验",
-    ]
-    if skipped:
-        lines.append(f"有 {skipped} 项未匹配，未计入相应材料")
+        totals.append(
+            (
+                materials["item_gold"] - before,
+                info.get("name") or "未知干员",
+                info.get("avatarSqUrl") or "",
+            )
+        )
+    gold = materials.pop("item_gold", 0)
+    items = []
     for key, amount in materials.most_common():
         if amount:
-            lines.append(
-                f"{translated(tables['ItemTable'].get(key, {}), tables['I18nTextTable_CN'], key)}   × {amount:,}"
-            )
-    return lines + [f"{name}    折金票 {amount:,}" for amount, name in sorted(totals, reverse=True)]
+            row = tables["ItemTable"].get(key, {})
+            name = translated(row, tables["I18nTextTable_CN"], key)
+            items.append((amount, name, item_icon(row.get("iconId") or key)))
+    return {
+        "gold": gold,
+        "exp": exp,
+        "weapon_exp": weapon_exp,
+        "materials": items,
+        "operators": sorted(totals, reverse=True),
+        "skipped": skipped,
+    }
 
 
 def _load(path):
@@ -301,16 +363,14 @@ class Catalog:
             version = latest.split("@")[0]
             versions = {row["id"]: row["tableCfgPath"].strip("/") for row in manifest["versions"]}
             base = versions[latest]
-            prefix = [f"AKEData  ·  v{version}"]
             if kind == "档案":
                 count = (detail.get("base") or {}).get("docNum")
                 if count is None:
                     raise Notice("森空岛未提供档案收集数量。")
-                total = len(archive_ids(await self.fetch(base + "/PrtsAllItem.json")))
-                return prefix + [
-                    f"已收集 {count} 篇    参考总量 {total} 篇",
-                    "已合并已知互斥版本，尚无个人逐篇明细。",
-                ]
+                items = await self.fetch(base + "/PrtsAllItem.json")
+                categories = await self.fetch(base + "/PrtsFirstLv.json")
+                ids = archive_groups(items, categories)
+                return {"version": version, "count": int(count), "groups": Counter(ids.values())}
             names = GROWTH if kind == "养成统计" else ("AchievementTable", "I18nTextTable_CN")
             tables = {}
             for i in range(0, len(names), 3):
@@ -323,7 +383,7 @@ class Catalog:
                         raise value
                     tables[name] = value
             if kind == "养成统计":
-                return prefix + await asyncio.to_thread(investment, tables, detail)
+                return dict(version=version, **await asyncio.to_thread(investment, tables, detail))
             old = None
             if detail is None:
 
@@ -340,4 +400,4 @@ class Catalog:
                         old = await self.fetch(versions[previous] + "/AchievementTable.json")
                     except (httpx.HTTPError, ValueError):
                         pass
-            return prefix + medals(tables, detail, old)
+            return dict(version=version, **medals(tables, detail, old))

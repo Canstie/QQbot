@@ -12,8 +12,9 @@ from qq_personal_bot.settings import AppSettings
 from qq_personal_bot.weizhu import skland
 from qq_personal_bot.weizhu.store import Chat
 
-from . import views
+from . import challenge, collections, exploration, roster, views
 from .api import Client
+from .art import Artwork
 from .catalog import Catalog
 from .official import Official, article
 from .store import Account, Notice, Store
@@ -80,6 +81,7 @@ class Service:
         self.public = httpx.AsyncClient(
             timeout=25, trust_env=False, headers={"User-Agent": skland.WEB_UA}
         )
+        self.art = Artwork(directory / "art", self.public)
         self.catalog = Catalog(directory / "tables", self.public)
         self.official = Official(self.public)
         self.send = send
@@ -127,11 +129,8 @@ class Service:
             await self._manage(chat, kind, args)
             return
         account = None
-        subtitle = "国服"
-        title = kind
         if kind == "帮助":
-            title = "指令手册"
-            lines = views.HELP
+            image = await asyncio.to_thread(views.guide, page)
         elif kind == "版本日历":
             image = await self.official.calendar()
             if self.allowed(chat):
@@ -141,61 +140,63 @@ class Service:
             await self._news(chat, args, admin)
             return
         elif kind == "奖章" and not args:
-            lines = await self.catalog.report(kind)
+            image = await collections.medals(self.art, None, await self.catalog.report(kind), page)
         elif kind in PERSONAL:
             account = self.db.get(chat)
             if not account:
                 raise Notice("尚未绑定终末地角色，请发送 /ef 绑定，用森空岛 App 扫码。")
-            subtitle = account.role.name
-            if kind == "流水":
-                days = days_for(args)
-                title = f"资源流水 · {days} 天" if days else "资源流水 · 全部"
-                lines = await self.client.currency(account, days)
-            elif kind in ("影拓", "回响"):
-                endpoint = "indie-hard" if kind == "影拓" else "war-echoes"
-                payload = await self.client.card(account, endpoint)
-                names = {}
-                if args != "历史":
-                    try:
-                        detail = await self.client.card(account)
-                    except (httpx.HTTPError, Notice):
-                        detail = {}
-                    for char in detail.get("chars") or []:
-                        for key in (char.get("id"), (char.get("charData") or {}).get("id")):
-                            if key:
-                                names[key] = views.char_name(char)
-                title = ("影拓丰碑" if kind == "影拓" else "战争回响") + (
-                    " · 历史" if args == "历史" else ""
-                )
-                lines = views.challenge(kind, payload, args, names)
-            else:
-                if (
-                    (kind == "奖章" and args != "缺章")
-                    or (kind == "档案" and args not in ("", "收集", "进度"))
-                    or (kind in {"日常", "账号", "探索", "养成统计"} and args)
-                ):
-                    raise Notice("每个 QQ 仅查询自己的角色，请查看 /ef 帮助。")
-                detail = await self.client.card(account)
-                if kind in PROFILE:
-                    lines = views.profile(kind, detail, args)
-                else:
-                    if kind == "奖章":
-                        title = "缺章检查"
-                    try:
-                        lines = await self.catalog.report(kind, detail)
-                    except (httpx.HTTPError, ValueError, KeyError):
-                        count = (detail.get("base") or {}).get("docNum")
-                        if kind == "档案" and count is not None:
-                            lines = [f"已收集 {count} 篇", "档案目录暂不可用，未计算参考总量。"]
-                        else:
-                            raise Notice("暂时无法读取 AKEData 公开表，请稍后再试。") from None
+            image = await self._personal(account, kind, args, page)
         else:
             raise Notice("暂不支持该指令，请查看 /ef 帮助。")
-        image = await asyncio.to_thread(
-            views.render, title, subtitle, lines, page, (kind + " " + args).strip()
-        )
         if self.allowed(chat) and (not account or self.db.current(chat, account)):
             await self.send(chat, "", image)
+
+    async def _personal(self, account, kind, args, page):
+        role = account.role
+        if kind == "流水":
+            days = days_for(args)
+            title = f"资源流水 · {days} 天" if days else "资源流水 · 全部"
+            reports = await self.client.currency(account, days)
+            return await views.ledger(
+                self.art, role, reports, title, page, ("流水 " + args).strip()
+            )
+        if kind in ("影拓", "回响"):
+            endpoint = "indie-hard" if kind == "影拓" else "war-echoes"
+            payload = await self.client.card(account, endpoint)
+            detail = {}
+            if args != "历史":
+                try:
+                    detail = await self.client.card(account)
+                except (httpx.HTTPError, Notice):
+                    pass
+            return await challenge.card(self.art, role, kind, payload, args, detail, page)
+        if (
+            (kind == "奖章" and args != "缺章")
+            or (kind == "档案" and args not in ("", "收集", "进度"))
+            or (kind in {"日常", "账号", "探索", "养成统计"} and args)
+        ):
+            raise Notice("每个 QQ 仅查询自己的角色，请查看 /ef 帮助。")
+        detail = await self.client.card(account)
+        if kind == "探索":
+            return await exploration.explore(self.art, role, detail, page)
+        if kind == "日常":
+            return await asyncio.to_thread(exploration.daily, role, detail, page)
+        if kind in PROFILE:
+            return await roster.card(self.art, self.client, account, detail, kind, args, page)
+        try:
+            report = await self.catalog.report(kind, detail)
+        except (httpx.HTTPError, ValueError, KeyError):
+            count = (detail.get("base") or {}).get("docNum")
+            if kind == "档案" and count is not None:
+                report = {"count": count}
+            else:
+                raise Notice("暂时无法读取 AKEData 公开表，请稍后再试。") from None
+        render = {
+            "奖章": collections.medals,
+            "档案": collections.archive,
+            "养成统计": collections.growth,
+        }
+        return await render[kind](self.art, role, report, page)
 
     async def _manage(self, chat, kind, args):
         key = chat.owner
@@ -222,14 +223,19 @@ class Service:
                 else "当前未绑定终末地角色。"
             )
         current = self.db.get(chat)
+        if kind == "状态":
+            image = await asyncio.to_thread(
+                views.status, current.role if current else None, key in self.logins
+            )
+            if self.allowed(chat) and (not current or self.db.current(chat, current)):
+                await self.send(chat, "", image)
+            return
         if current:
             if chat.group_id:
                 raise Notice("你已绑定终末地角色，换号请先在好友私聊发送 /ef 解绑。")
             raise Notice(
                 f"已绑定 {current.role.name}（{current.role.channel}）。换号请先 /ef 解绑。"
             )
-        if kind == "状态":
-            raise Notice("正在等待绑定。" if key in self.logins else "尚未绑定，请发送 /ef 绑定。")
         if kind == "选择":
             choice = self.choices.get(chat)
             if not choice:
@@ -260,7 +266,7 @@ class Service:
                         chat,
                         f"终末地绑定 · QQ {chat.user_id} · {self.timeout} 秒内有效\n"
                         "仅限上述 QQ 本人用森空岛 App 扫码，请勿代扫或转发。\n"
-                        "确认后，扫码角色将绑定到该 QQ，可查询个人数据和流水。机器人会加密保存鹰角授权。",
+                        "确认后，扫码角色将绑定到该 QQ，群聊查询账号会显示余额，流水仅限好友私聊。机器人会加密保存鹰角授权。",
                         buf.getvalue(),
                     )
                     while True:
@@ -327,19 +333,26 @@ class Service:
                 self.db.subscribe(chat, list(items))
             raise Notice("已订阅终末地官网新公告，每 10 分钟检查一次。")
         if args == "状态":
-            raise Notice("本会话已订阅。" if self.db.seen(chat) is not None else "本会话未订阅。")
+            image = await asyncio.to_thread(views.subscription, self.db.seen(chat) is not None)
+            if self.allowed(chat):
+                await self.send(chat, "", image)
+            return
         if args and args != "最新":
             raise Notice("/ef 公告 查看最新公告，末尾加 订阅、取消 或 状态 管理本会话推送。")
         items = await self.official.news()
-        raise Notice(
-            "终末地 · 最新公告\n" + "\n".join(article(item) for item in list(items.values())[:5])
-        )
+        latest = list(items.values())[:5]
+        image = await views.news(self.art, latest)
+        if self.allowed(chat):
+            await self.send(
+                chat, "终末地 · 最新公告\n" + "\n".join(article(item) for item in latest), image
+            )
 
     async def poll(self):
         targets = [c for c in self.db.subscribers() if self.allowed(c)]
         if not targets:
             return
         items = await self.official.news()
+        cards = {}
         for chat in targets:
             previous = self.db.seen(chat)
             if previous is None:
@@ -349,7 +362,11 @@ class Service:
                 if not self.allowed(chat) or self.db.seen(chat) != previous:
                     break
                 try:
-                    await self.send(chat, "终末地 · 官网公告\n" + article(items[i]), None)
+                    if i not in cards:
+                        cards[i] = await views.news(self.art, [items[i]])
+                    if not self.allowed(chat) or self.db.seen(chat) != previous:
+                        break
+                    await self.send(chat, "终末地 · 官网公告\n" + article(items[i]), cards[i])
                 except Exception as exc:  # noqa: BLE001 - Keep unrelated subscribers running.
                     log.warning("终末地公告发送失败 (%s)", type(exc).__name__)
                     break

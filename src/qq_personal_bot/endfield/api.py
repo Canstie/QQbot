@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 
 import httpx
 
@@ -151,7 +151,7 @@ class Client:
             raise Notice("鹰角暂未提供流水，请检查授权或稍后重试。")
         return payload["data"]
 
-    async def currency(self, account: Account, days: int | None):
+    async def _currency_headers(self, account: Account):
         if not account.role.uid:
             raise Notice("未获取角色的鹰角绑定 UID，暂时无法查询流水。")
         oauth = await self._post(
@@ -166,7 +166,7 @@ class Client:
         role_token = result.get("token") or result.get("u8Token") or result.get("u8_token")
         if not role_token:
             raise Notice(EXPIRED)
-        headers = {
+        return {
             "x-account-token": account.token,
             "x-role-token": role_token,
             "x-role-server-id": account.role.server,
@@ -174,11 +174,41 @@ class Client:
             "Origin": SUPPORT,
             "Referer": SUPPORT + "/app/endfield/gamelogs/2",
         }
+
+    async def _currency_page(self, headers, body):
+        return await self._post(
+            SUPPORT + "/api/center/open/v1/endfield/game_logs/currency", body, headers
+        )
+
+    async def balances(self, account: Account) -> dict[int, int]:
+        """只读各币种最新一笔的余额，返回缺项时仍然展示角色卡。"""
+
+        async def latest(code):
+            data = await self._currency_page(
+                headers, {"currencyType": code, "changeType": 0, "limit": 1}
+            )
+            items = data.get("list") or []
+            if items and items[0].get("after") is not None:
+                return int(items[0]["after"])
+            return None
+
+        try:
+            async with asyncio.timeout(8):
+                headers = await self._currency_headers(account)
+                values = await asyncio.gather(
+                    *(latest(c) for c in (1, 2, 3)), return_exceptions=True
+                )
+        except (httpx.HTTPError, Notice, ValueError, TimeoutError):
+            return {}
+        return {c: value for c, value in enumerate(values, 1) if isinstance(value, int)}
+
+    async def currency(self, account: Account, days: int | None):
+        headers = await self._currency_headers(account)
         cutoff = time.time() - days * 86400 if days else 0
-        lines = []
+        reports = []
         for code, name in enumerate(("源石", "嵌晶玉", "武库配额"), 1):
-            lines.extend(await self._currency_type(headers, code, name, cutoff))
-        return lines
+            reports.append(await self._currency_type(headers, code, name, cutoff))
+        return reports
 
     async def _currency_type(self, headers, code, name, cutoff):
         body = {"currencyType": code, "changeType": 0, "limit": 100}
@@ -188,9 +218,7 @@ class Client:
         oldest = None
         income = expense = 0
         for _ in range(100):
-            data = await self._post(
-                SUPPORT + "/api/center/open/v1/endfield/game_logs/currency", body, headers
-            )
+            data = await self._currency_page(headers, body)
             rows = data.get("list")
             if not isinstance(rows, list):
                 raise Notice("流水数据格式有变化，暂时无法统计。")
@@ -224,16 +252,16 @@ class Client:
             await asyncio.sleep(0.25)
         else:
             raise Notice("流水过多，请使用 /ef 流水 -d 7 缩小时间范围。")
-        title = f"{name}  ·  余额 {balance if balance is not None else '—'}"
-        if not oldest:
-            return [title, "所选时段无记录"]
-        start = datetime.fromtimestamp(oldest, CN).strftime("%Y-%m-%d")
-        return [
-            title,
-            f"收入 +{income:,}    支出 -{expense:,}    净变动 {income - expense:+,}",
-            f"自 {start} 起共 {len(seen)} 笔",
-            *[
-                f"{REASONS.get(r, '原因 ' + r)}    {v:+,}"
+        return {
+            "code": code,
+            "name": name,
+            "balance": balance,
+            "income": income,
+            "expense": expense,
+            "oldest": oldest,
+            "count": len(seen),
+            "changes": [
+                (REASONS.get(r, "原因 " + r), v)
                 for r, v in sorted(changes.items(), key=lambda x: -abs(x[1]))
             ],
-        ]
+        }

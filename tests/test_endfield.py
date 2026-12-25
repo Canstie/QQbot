@@ -13,7 +13,8 @@ from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, PrivateMessa
 from nonebot.rule import TrieRule
 from PIL import Image
 
-from qq_personal_bot.endfield import api, catalog, official, views
+from qq_personal_bot.endfield import api, art, catalog, exploration, official, roster, views
+from qq_personal_bot.endfield import challenge as battles
 from qq_personal_bot.endfield.service import Service, days_for, parse
 from qq_personal_bot.endfield.store import Account, Notice, Role, Store
 from qq_personal_bot.settings import AppSettings
@@ -334,26 +335,31 @@ async def test_currency_uses_binding_uid_date_filter_and_cursor(svc):
     svc.client.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     result = await svc.client.currency(ACCOUNT, 7)
     assert len(calls) == 8
-    assert sum("净变动 +4" in line for line in result) == 3
+    assert len(result) == 3
+    assert all(
+        r["income"] - r["expense"] == 4 and r["count"] == 2 and r["balance"] == 20 for r in result
+    )
+    assert await svc.client.balances(ACCOUNT) == {1: 20, 2: 20, 3: 20}
+    assert all(q["limit"] == 1 for q in calls[-3:])
     assert days_for("-d 7") == 7 and days_for("-a") is None
     with pytest.raises(Notice):
         days_for("-d 0")
 
 
 def test_views_fields_and_pagination():
-    assert "80 / 100" in views.daily(DETAIL)[1]
-    assert "0 / 240" in views.daily(DETAIL)[0]
-    assert "3 / 50" in views.daily(DETAIL)[3]
-    assert "5 / 10" in views.daily(DETAIL)[2]
-    lines = views.profile("探索", DETAIL)
-    assert "储藏箱 5/20" in lines[1] and "塔晶 0/3" in lines[2]
-    lines = views.profile("干员", DETAIL, "千语")
-    assert all(x in " ".join(lines) for x in ("长剑", "护甲", "归燕", "Lv.3"))
+    values = roster.stats(DETAIL, {2: 0})
+    assert [v for _, v, _ in values] == ["0 / 240", "80 / 100", "5 / 10", "3 / 50", "0", "—", "—"]
+    rows = exploration.areas(DETAIL)
+    assert rows[0][-1][0] == (5, 20) and rows[0][-1][-1] == (0, 3)
+    assert exploration.summary(rows)[1] == "22%"
+    op = roster.Operator.read(CHAR)
+    assert op.weapon["name"] == "长剑" and op.gear[0]["name"] == "护甲"
+    assert op.skills[0][0]["name"] == "归燕" and op.skills[0][1] == 3
     assert parse("影拓 历史 第2页") == ("影拓", "历史", 2)
     assert parse("缺章") == ("奖章", "缺章", 1)
-    assert Image.open(BytesIO(views.render("列表", "玩家", lines * 10, 2, "干员"))).width == 1080
+    assert views.paginate([CHAR] * 49, 2, 48) == ([CHAR], 2)
     with pytest.raises(Notice):
-        views.render("列表", "玩家", lines, 5, "干员")
+        views.paginate(rows, 5, 42)
 
 
 @pytest.mark.parametrize("kind", ["影拓", "回响"])
@@ -372,10 +378,13 @@ def test_challenge_current_history_named(kind):
         "dungeonGroups": [group],
     }
     payload = {"seasons" if kind == "回响" else "indieHardGroups": [challenge]}
-    assert "主题一" in views.challenge(kind, payload, "历史", {})[0]
+    assert battles.select(kind, payload, "历史") == ([challenge], None)
     for selector in ("", "1", "主题一"):
-        result = views.challenge(kind, payload, selector, {"a": "陈千语"})
-        assert "陈千语 Lv.90" in result[-1] and "72 秒" in result[-2]
+        assert battles.select(kind, payload, selector)[1] is challenge
+    assert battles.progress(challenge) == (1, 1)
+    dungeon = battles.best(group)[2]
+    assert battles.duration(dungeon) == "01:12"
+    assert battles.team(dungeon, {"a": CHAR["charData"]}) == [("陈千语", None, 90)]
 
 
 def test_akedata_materials_archive_medals():
@@ -403,7 +412,8 @@ def test_akedata_materials_archive_medals():
     rows = catalog.investment(
         data, {"chars": [{**CHAR, "charData": {"id": catalog.alias("a")}, "level": 2}]}
     )
-    assert "折金票 35" in rows[0] and "武器经验 50" in rows[1] and "稀有材料   × 10" in rows
+    assert rows["gold"] == 35 and rows["weapon_exp"] == 50
+    assert rows["materials"] == [(10, "稀有材料", art.item_icon("m"))]
     data["AchievementTable"] = {
         "a": {
             "initLevel": 2,
@@ -421,12 +431,12 @@ def test_akedata_materials_archive_medals():
             }
         },
     )
-    assert "已有 1 / 2" in result[0] and "未镀层 1" in result[0] and "b" in result
-    assert "2 / 3" in result[-2]
-    assert (
-        len(catalog.archive_ids({f"nar_sm1l1m4_hatman_{n}": {"type": "text"} for n in (1, 2, 3)}))
-        == 1
-    )
+    assert result["total"] == 2 and result["ranks"] == {2: 1}
+    assert result["groups"]["未获得"][0]["name"] == "b"
+    assert result["groups"]["未镀层"][0]["name"] == "a"
+    assert "2 / 3" in result["groups"]["未升满"][0]["tags"]
+    variants = {f"nar_sm1l1m4_hatman_{n}": {"type": "text"} for n in (1, 2, 3)}
+    assert len(catalog.archive_groups(variants, {})) == 1
 
 
 @pytest.mark.asyncio
@@ -447,6 +457,7 @@ async def test_subscriptions_separate_retry_restart_and_no_backfill(svc):
     svc.send.side_effect = None
     await svc.poll()
     assert "新版本" in svc.send.await_args.args[1]
+    assert svc.send.await_args.args[2].startswith(b"\x89PNG")
     svc.db = Store(svc.db.path.parent)
     await svc.poll()
     assert svc.send.await_count == 2
@@ -514,10 +525,174 @@ async def test_public_cache_and_archive_fallback(svc, tmp_path):
         cache = catalog.Catalog(tmp_path / "catalog", client)
         for _ in range(2):
             data = await cache.report("档案", DETAIL)
-            assert "已收集 7 篇" in data[1]
-        assert calls == ["/manifest.json", "/public/table/PrtsAllItem.json"]
+            assert data["count"] == 7 and sum(data["groups"].values()) == 2
+        assert calls == [
+            "/manifest.json",
+            "/public/table/PrtsAllItem.json",
+            "/public/table/PrtsFirstLv.json",
+        ]
     svc.db.bind(DM, ACCOUNT)
     svc.client.card = AsyncMock(return_value=DETAIL)
     svc.catalog.report = AsyncMock(side_effect=httpx.ConnectError("offline"))
     await svc.handle(GROUP, "档案 收集")
     assert svc.send.await_args.args[2].startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_artwork_cache_allowlist_and_fallback(svc, tmp_path):
+    requests = []
+
+    def fetch(req):
+        assert "cred" not in req.headers and "x-account-token" not in req.headers
+        requests.append(req.url.path)
+        buf = BytesIO()
+        Image.new("RGB", (30, 30), "red").save(buf, "PNG")
+        return httpx.Response(200, content=b"broken" if req.url.path == "/bad" else buf.getvalue())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fetch)) as client:
+        art_cache = art.Artwork(tmp_path / "icons", client)
+        url = "https://bbs.hycdn.cn/icon"
+        keys = [
+            url,
+            url,
+            "https://bbs.hycdn.cn/bad",
+            None,
+            "https://bbs.hycdn.cn.example.com/x",
+            "http://127.0.0.1",
+            "https://example.net@bbs.hycdn.cn/x",
+        ]
+        assert list(await art_cache.collect(keys)) == [url]
+        assert (await art_cache.collect([url]))[url].getpixel((0, 0))[:3] == (255, 0, 0)
+        assert sorted(requests) == ["/bad", "/icon"]
+        svc.art = art_cache
+        svc.db.bind(DM, ACCOUNT)
+        hero = {**CHAR, "charData": {**CHAR["charData"], "avatarSqUrl": url}}
+        svc.client.card = AsyncMock(return_value={**DETAIL, "chars": [hero] * 36})
+        svc.client.balances = AsyncMock(return_value={1: 1, 2: 100, 3: 0})
+        await svc.handle(GROUP, "账号")
+        image = Image.open(BytesIO(svc.send.await_args.args[2]))
+        assert image.width == 1824 and image.height > 5400
+        assert image.getpixel((122, 630)) == (255, 0, 0)
+        await svc.handle(DM, "账号")
+        assert svc.client.balances.await_count == 2
+        assert svc.send.await_args.args[0] == DM
+        assert ROLE.uid not in views.identity(ROLE) and ROLE.role[-4:] in views.identity(ROLE)
+        assert ROLE.role not in views.identity(ROLE)
+
+
+@pytest.mark.asyncio
+async def test_card_routes_with_missing_icons(svc):
+    svc.db.bind(DM, ACCOUNT)
+    svc.art.collect = AsyncMock(return_value={})
+    svc.art.regions = AsyncMock(return_value={})
+    level = {"isPass": True, "bestRecord": {"passTs": 12, "chars": [{"charId": "a"}]}}
+    group = {
+        "name": "关卡",
+        "star": 3,
+        "normalDungeon": level,
+        "hardDungeon": level,
+        "cruelDungeon": {},
+    }
+    assert battles.best(group)[0] == "困难"
+    ladder = {
+        "keyDifficultyLevels": [2],
+        "dungeons": [{**level, "difficultyLevel": 2}, {"difficultyLevel": 1}],
+    }
+    assert battles.checkpoints(battles.tiers(ladder))[0][0] == "Ⅱ"
+    theme = {"name": "挑战", "dungeonGroups": [group, ladder]}
+    assert battles.progress(theme) == (3, 4)
+    season = {"name": "赛季", "weeks": [{"name": "轮换", "dungeonGroups": [group]}]}
+
+    async def card(account, endpoint="detail"):
+        return {
+            "detail": DETAIL,
+            "indie-hard": {"indieHardGroups": [theme]},
+            "war-echoes": {"seasons": [season], "achieves": [{"name": "关卡", "star": 2}]},
+        }[endpoint]
+
+    svc.client.card = card
+    svc.official.news = AsyncMock(
+        return_value={"3": {"cid": 3, "title": "新版本", "displayTime": 123}}
+    )
+
+    async def report(kind, detail=None):
+        if kind == "档案":
+            return {"count": 1, "version": "1.0", "groups": {("text", "paper"): 5}}
+        if kind == "养成统计":
+            return {
+                "version": "1.0",
+                "gold": 300,
+                "exp": 20,
+                "weapon_exp": 50,
+                "operators": [(300, "测试", "")],
+                "materials": [],
+                "skipped": 0,
+            }
+        return {
+            "version": "1.0",
+            **catalog.medals(
+                {"I18nTextTable_CN": {}, "AchievementTable": {"a": {}}},
+                {"achieve": {"achieveMedals": []}} if detail else None,
+            ),
+        }
+
+    svc.catalog.report = report
+    for command in (
+        "帮助",
+        "探索",
+        "日常",
+        "干员 千语",
+        "武器",
+        "装备",
+        "技能",
+        "奖章",
+        "缺章",
+        "档案 收集",
+        "养成统计",
+        "回响",
+        "回响 历史",
+        "影拓",
+        "影拓 历史",
+        "公告",
+        "公告 状态",
+    ):
+        svc.send.reset_mock()
+        await svc.handle(GROUP, command)
+        svc.send.assert_awaited_once()
+        chat, text, png = svc.send.await_args.args
+        assert chat == GROUP and png and Image.open(BytesIO(png)).width >= 1200, (command, text)
+        if command == "公告":
+            assert "news/3" in text
+    await svc.handle(DM, "状态")
+    assert svc.send.await_args.args[2].startswith(b"\x89PNG")
+    svc.client.currency = AsyncMock(
+        return_value=[
+            {
+                "code": 1,
+                "balance": 0,
+                "name": "源石",
+                "income": 1,
+                "expense": 0,
+                "oldest": 1,
+                "count": 1,
+                "changes": [("任务", 1)],
+            }
+        ]
+    )
+    await svc.handle(GROUP, "流水")
+    svc.client.currency.assert_not_awaited()
+    await svc.handle(DM, "流水 -d 7")
+    assert svc.send.await_args.args[2].startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_balance_lookup_partial_failure(svc):
+    svc.client._currency_headers = AsyncMock(return_value={})
+
+    async def currency(headers, body):
+        if body["currencyType"] == 2:
+            raise httpx.ConnectError("offline")
+        return {"list": [{"after": 0}]} if body["currencyType"] == 1 else {"list": []}
+
+    svc.client._currency_page = currency
+    assert await svc.client.balances(ACCOUNT) == {1: 0}
