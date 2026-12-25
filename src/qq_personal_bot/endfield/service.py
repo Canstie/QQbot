@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from io import BytesIO
 
 import httpx
@@ -12,7 +13,7 @@ from qq_personal_bot.settings import AppSettings
 from qq_personal_bot.weizhu import skland
 from qq_personal_bot.weizhu.store import Chat
 
-from . import challenge, collections, exploration, roster, views
+from . import akegf, challenge, collections, exploration, gacha, gacha_views, roster, views
 from .api import Client
 from .art import Artwork
 from .catalog import Catalog
@@ -41,8 +42,9 @@ ALIASES = {
     "help": "帮助",
 }
 PROFILE = {"账号", "日常", "干员", "武器", "装备", "技能", "探索"}
-PERSONAL = PROFILE | {"养成统计", "影拓", "回响", "流水", "档案", "奖章"}
-PRIVATE = {"解绑", "状态"}
+GACHA = {"抽卡", "抽卡分析", "抽卡记录", "抽卡同步", "抽卡导入", "抽卡导出"}
+PERSONAL = PROFILE | GACHA | {"养成统计", "影拓", "回响", "流水", "档案", "奖章"}
+PRIVATE = {"解绑", "状态", "抽卡导入", "抽卡导出"}
 
 
 def parse(raw):
@@ -53,6 +55,8 @@ def parse(raw):
         parts.pop()
     cmd = parts.pop(0) if parts else "帮助"
     expanded = ALIASES.get(cmd, cmd).split() + parts
+    if len(expanded) > 1 and expanded[0] == "抽卡" and "抽卡" + expanded[1] in GACHA:
+        expanded = ["抽卡" + expanded[1], *expanded[2:]]
     kind = expanded[0]
     args = " ".join(expanded[1:])
     # 账号默认输出一张全员长图，显式指定页码时只发该页。
@@ -76,7 +80,7 @@ def days_for(args):
 
 
 class Service:
-    def __init__(self, settings: AppSettings, send, allowed):
+    def __init__(self, settings: AppSettings, send, allowed, send_file=None):
         directory = settings.db_path.parent / "endfield"
         self.db = Store(directory)
         self.client = Client(settings.weizhu_proxy_url)
@@ -88,6 +92,9 @@ class Service:
         self.catalog = Catalog(directory / "tables", self.public)
         self.official = Official(self.public)
         self.send = send
+        self.send_file = send_file
+        self.imports = {}
+        self.syncing = set()
         self.allowed = allowed
         self.logins = {}
         self.choices = {}
@@ -105,14 +112,21 @@ class Service:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self.choices.clear()
+        self.imports.clear()
         await self.client.close()
         await self.public.aclose()
 
-    async def handle(self, chat: Chat, raw: str, admin=False):
+    async def handle(self, chat: Chat, raw: str, admin=False, *, attachment=None):
         if chat.temporary_group or not self.allowed(chat):
             return
         try:
-            await self._command(chat, raw, admin)
+            if attachment is None:
+                await self._command(chat, raw, admin)
+            elif self.waiting_for_file(chat):
+                rev, _ = self.imports.pop(chat.owner)
+                account = self.db.get(chat)
+                if account and rev == account.revision:
+                    await self._gacha(chat, account, "抽卡导入", "", 1, attachment)
             return
         except Notice as exc:
             message = str(exc)
@@ -148,11 +162,88 @@ class Service:
             account = self.db.get(chat)
             if not account:
                 raise Notice("尚未绑定终末地角色，请发送 /ef 绑定，用森空岛 App 扫码。")
+            if kind in GACHA:
+                await self._gacha(chat, account, kind, args, page)
+                return
             image = await self._personal(account, kind, args, page)
         else:
             raise Notice("暂不支持该指令，请查看 /ef 帮助。")
         if self.allowed(chat) and (not account or self.db.current(chat, account)):
             await self.send(chat, "", image)
+
+    def waiting_for_file(self, chat):
+        if chat.group_id is not None or chat.temporary_group is not None:
+            return False
+        if self.imports.get(chat.owner, (0, 0))[1] <= time.monotonic():
+            self.imports.pop(chat.owner, None)
+            return False
+        return True
+
+    async def _gacha(self, chat, account, kind, args, page, attachment=None):
+        key = chat.owner
+        if key in self.syncing:
+            raise Notice("该账号的寻访记录正在处理，请稍后再试。")
+        if kind == "抽卡导入" and attachment is None:
+            if args == "取消":
+                self.imports.pop(key, None)
+                raise Notice("已取消本次抽卡导入。")
+            if args or page != 1:
+                raise Notice("请先发送 /ef 抽卡导入，再单独发送 JSON 文件。")
+            self.imports[key] = (account.revision, time.monotonic() + 300)
+            raise Notice(
+                "请在 5 分钟内发送本人 AKEGF 的 JSON 文件（最多 10 MB）。\n"
+                "仅导入当前角色，标记为未验证，与鹰角记录合并统计。\n"
+                "请勿发送登录凭证。取消请发 /ef 抽卡导入 取消。"
+            )
+        self.syncing.add(key)
+        try:
+            rows = await asyncio.to_thread(self.db.history, chat, account)
+            update = attachment is not None or kind in {"抽卡", "抽卡同步"} or not rows
+            if kind == "抽卡导出":
+                if args or page != 1:
+                    raise Notice("用法 /ef 抽卡导出，将导出当前角色全部本地记录。")
+                if not rows:
+                    raise Notice("暂无可导出的记录，请先发送 /ef 抽卡。")
+                if not self.send_file:
+                    raise Notice("当前连接不支持发送文件。")
+                parts = await asyncio.to_thread(akegf.files, account.role, rows)
+                for i, data in enumerate(parts, 1):
+                    if not self.allowed(chat) or not self.db.current(chat, account):
+                        return
+                    suffix = f"-{i}共{len(parts)}份" if len(parts) > 1 else ""
+                    await self.send_file(chat, data, suffix)
+                return
+            failed = []
+            note = "本地记录  ·  更新请发 /ef 抽卡同步"
+            if attachment is not None:
+                query = ""
+                incoming = await asyncio.to_thread(akegf.read, await attachment(), account.role)
+                rows, added, _ = await asyncio.to_thread(gacha.merge, rows, incoming)
+                note = f"导入 {added} 条  ·  重复 {len(incoming) - added} 条  ·  个人文件未验证"
+            else:
+                full, query, page = gacha.options(kind, args, page)
+                if page < 1:
+                    raise Notice("页码从第 1 页开始。")
+                if update:
+                    incoming, failed = await gacha.sync(self.client, account, rows, full)
+                    rows, added, verified = await asyncio.to_thread(gacha.merge, rows, incoming)
+                    note = (
+                        "完整同步" if full else "同步"
+                    ) + f"新增 {added} 条  ·  本地共 {len(rows)} 条"
+                    if verified:
+                        note += f"  ·  鹰角确认 {verified} 条"
+            if not self.allowed(chat) or not self.db.current(chat, account):
+                return
+            if update:
+                await asyncio.to_thread(self.db.save_history, chat, account, rows)
+            await self.catalog.localize_draws(rows)
+            image = await gacha_views.card(
+                self.art, account.role, rows, kind == "抽卡记录", query, page, note, failed
+            )
+            if self.allowed(chat) and self.db.current(chat, account):
+                await self.send(chat, "", image)
+        finally:
+            self.syncing.discard(key)
 
     async def _personal(self, account, kind, args, page):
         role = account.role
@@ -209,6 +300,7 @@ class Service:
         if kind == "解绑":
             if args:
                 raise Notice("解除当前唯一绑定请发送 /ef 解绑。")
+            self.imports.pop(key, None)
             task = self.logins.get(key)
             if task:
                 task.cancel()
@@ -222,7 +314,7 @@ class Service:
                 self.client.drop(bound.revision)
             deleted = self.db.unbind(chat)
             raise Notice(
-                "已解除终末地绑定。"
+                "已解除终末地绑定并删除本地抽卡记录。"
                 if deleted
                 else "已取消扫码。"
                 if task

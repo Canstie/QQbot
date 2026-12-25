@@ -14,6 +14,7 @@ from .store import Account, Notice, Role
 CN = timezone(timedelta(hours=8))
 BIND = "https://binding-api-account-prod.hypergryph.com/account/binding/v1"
 SUPPORT = "https://customer-service.hypergryph.com"
+RECORD = "https://ef-webview.hypergryph.com/api/record/"
 CARD = "/api/v1/game/endfield/card/"
 EXPIRED = "鹰角授权已失效，请在好友私聊 /ef 解绑 后重新绑定。"
 REASONS = {
@@ -149,12 +150,12 @@ class Client:
         if payload.get("status", payload.get("code", 0)) not in (0, "0") or not isinstance(
             payload.get("data"), dict
         ):
-            raise Notice("鹰角暂未提供流水，请检查授权或稍后重试。")
+            raise Notice("鹰角暂未提供记录，请检查授权或稍后重试。")
         return payload["data"]
 
-    async def _currency_headers(self, account: Account):
+    async def role_token(self, account: Account):
         if not account.role.uid:
-            raise Notice("未获取角色的鹰角绑定 UID，暂时无法查询流水。")
+            raise Notice("缺少鹰角绑定编号，暂时无法查询记录。")
         oauth = await self._post(
             skland.PASSPORT + "/user/oauth2/v2/grant",
             {"appCode": "be36d44aa36bfb5b", "token": account.token, "type": 1},
@@ -167,6 +168,32 @@ class Client:
         role_token = result.get("token") or result.get("u8Token") or result.get("u8_token")
         if not role_token:
             raise Notice(EXPIRED)
+        return role_token
+
+    async def gacha_page(self, token, server, pool, cursor):
+        weapon = pool == "Weapon"
+        params = {"token": token, "server_id": server, "lang": "zh-cn"}
+        if not weapon:
+            params["pool_type"] = "E_CharacterGachaPoolType_" + pool
+        if cursor:
+            params["seq_id"] = cursor
+        response = await self.http.get(RECORD + ("weapon" if weapon else "char"), params=params)
+        if response.status_code in (401, 403):
+            raise Notice(EXPIRED)
+        response.raise_for_status()
+        payload = response.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict) or payload.get("code", payload.get("status", 0)) not in (
+            0,
+            "0",
+        ):
+            raise Notice("鹰角暂未提供寻访记录，请稍后重试。")
+        if not isinstance(data.get("list"), list) or not isinstance(data.get("hasMore"), bool):
+            raise Notice("鹰角寻访记录格式有变化，本次未更新该类卡池。")
+        return data["list"], data["hasMore"]
+
+    async def _currency_headers(self, account: Account):
+        role_token = await self.role_token(account)
         return {
             "x-account-token": account.token,
             "x-role-token": role_token,

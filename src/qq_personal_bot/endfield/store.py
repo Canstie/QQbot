@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import time
+import zlib
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -50,6 +51,9 @@ class Store:
                     PRIMARY KEY(bot,qq));
                 CREATE TABLE IF NOT EXISTS subscriptions(
                     bot INTEGER, target INTEGER, seen TEXT NOT NULL, PRIMARY KEY(bot,target));
+                CREATE TABLE IF NOT EXISTS gacha(
+                    bot INTEGER, qq INTEGER, rev INTEGER, history BLOB NOT NULL,
+                    PRIMARY KEY(bot,qq));
                 """)
 
     @contextmanager
@@ -101,7 +105,40 @@ class Store:
 
     def unbind(self, chat: Chat):
         with self.db() as db:
+            db.execute("DELETE FROM gacha WHERE bot=? AND qq=?", chat.owner)
             return db.execute("DELETE FROM accounts WHERE bot=? AND qq=?", chat.owner).rowcount
+
+    def history(self, chat: Chat, account: Account):
+        with self.db() as db:
+            row = db.execute(
+                "SELECT history FROM gacha WHERE bot=? AND qq=? AND rev=?",
+                (*chat.owner, account.revision),
+            ).fetchone()
+        if not row:
+            return []
+        raw = row[0]
+        cipher = self.cipher(chat, account.revision, raw[:12])
+        cipher.update(b"gacha-v1")
+        try:
+            data = cipher.decrypt_and_verify(raw[28:], raw[12:28])
+            return json.loads(zlib.decompress(data))
+        except (ValueError, zlib.error):
+            raise Notice("无法读取本地寻访记录，请联系管理员检查数据和密钥。") from None
+
+    def save_history(self, chat: Chat, account: Account, rows):
+        data = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
+        nonce = os.urandom(12)
+        cipher = self.cipher(chat, account.revision, nonce)
+        cipher.update(b"gacha-v1")
+        ciphertext, tag = cipher.encrypt_and_digest(zlib.compress(data, 2))
+        with self.db() as db:
+            # 仅当发起同步时的绑定仍然有效时写入。下载期间可能已解绑或换号。
+            if not db.execute(
+                """INSERT OR REPLACE INTO gacha(bot,qq,rev,history)
+                   SELECT bot,qq,rev,? FROM accounts WHERE bot=? AND qq=? AND rev=?""",
+                (nonce + tag + ciphertext, *chat.owner, account.revision),
+            ).rowcount:
+                raise Notice("绑定已变更，本次未写入寻访记录。")
 
     @staticmethod
     def target(chat: Chat):

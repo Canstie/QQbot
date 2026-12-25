@@ -49,11 +49,11 @@ def percent(n, total):
     return "100%" if n == total else f"{min(99, round(n * 100 / total))}%"
 
 
-def header(c, title, subtitle, word, label="", value="", color=GOLD, height=212):
+def header(c, title, subtitle, word, label="", value="", color=GOLD, height=212, source="森空岛"):
     c.box(34, 44, c.w - 68, height - 10, color, 22)
     c.box(34, 34, c.w - 68, height - 9, DARK, 22)
     c.text(c.w - 70, 34 + height - 73, word, 96, "#333435", True, "rm")
-    c.text(79, 80, "明日方舟：终末地  /  森空岛", 19, "#a4a7aa", True)
+    c.text(79, 80, "明日方舟：终末地  /  " + source, 19, "#a4a7aa", True)
     c.text(78, 134, title, 52, WHITE, True, limit=c.w - 485)
     c.text(80, 190, subtitle, 24, "#c1c5c7", limit=c.w - 410)
     c.text(c.w - 82, 84, label, 20, "#b6bbbd", anchor="rm")
@@ -96,7 +96,10 @@ def guide(page):
         (
             "账号管理",
             "每个 QQ 绑定一个角色",
-            [("绑定", "在当前群聊或好友私聊扫码"), ("状态  /  解绑", "仅限好友私聊，换号请先解绑")],
+            [
+                ("绑定", "在当前群聊或好友私聊扫码"),
+                ("状态  /  解绑", "仅好友私聊，解绑会清除抽卡记录，请先导出"),
+            ],
         ),
         (
             "个人数据",
@@ -112,6 +115,18 @@ def guide(page):
                 ("回响 [历史 | 赛季]", "战争回响轮换、队伍与荣誉记录"),
                 ("奖章 缺章", "未获得、未升满、未镀层"),
                 ("档案 收集", "个人总进度与全库分类"),
+            ],
+        ),
+        (
+            "抽卡记录",
+            "仅查本人 · 文件仅限好友私聊",
+            [
+                ("抽卡", "同步并生成分析图，免费抽取计入总数，赠礼单列"),
+                ("抽卡同步 [--full]", "默认增量同步，--full 重新读取鹰角可查的全部记录"),
+                ("抽卡分析 [--池 名称]", "查看本地统计和最近六星，例如 --池 特许"),
+                ("抽卡记录 [页码] [--池 名称]", "逐条查看获得时间、星级和来源，每页 18 条"),
+                ("抽卡导入", "5 分钟内发送 AKEGF 文件，个人记录标为未验证"),
+                ("抽卡导出", "导出当前角色全部记录，文件包含完整游戏编号"),
             ],
         ),
         (
@@ -156,7 +171,7 @@ def status(role, waiting=False):
     c.text(
         74,
         373,
-        "总览会显示余额。换号请先在好友私聊发送 /ef 解绑。"
+        "解绑会删除本地抽卡记录，请先私聊 /ef 抽卡导出。"
         if role
         else "请用本人森空岛客户端扫码，每个 QQ 仅绑定一个角色。",
         24,

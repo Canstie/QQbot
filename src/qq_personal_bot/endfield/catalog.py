@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 
 from .art import SPRITES, item_icon
-from .localization import Names, pending
+from .localization import HAN, LATIN, Names, pending
 from .store import Notice
 
 ROOT = "https://data.akedata.wiki/"
@@ -385,6 +385,21 @@ class Catalog:
     async def localize(self, *payloads):
         """仅在出现英文游戏名词时读取同版本国服文本表。"""
         fields = [pair for data in payloads for pair in pending(data)]
+        await self._localize_fields(fields)
+
+    async def localize_draws(self, rows):
+        """只转换出图副本，文件导出保留历史中的原始名称。"""
+        fields = []
+        for row in rows:
+            for field in ("item_name", "pool_name"):
+                name = row.get(field)
+                if name and LATIN.search(name) and not HAN.search(name):
+                    fields.append((row, field))
+                    if field == "pool_name":
+                        row["_pool_en"] = name
+        await self._localize_fields(fields)
+
+    async def _localize_fields(self, fields):
         if not fields:
             return
         if time.monotonic() >= self.check_names_at:

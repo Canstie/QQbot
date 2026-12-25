@@ -186,6 +186,8 @@ class Names:
         for row, field in fields:
             source = row[field]
             name = self.ids.get(row.get("id") or row.get("charId")) if field == "name" else None
+            if field == "item_name":
+                name = self.ids.get(row.get("item_id"))
             name = name or self.labels.get(key(source))
             if name:
                 if field == "name":

@@ -154,7 +154,7 @@ def build_help_sections(
         "明日方舟 · 终末地",
         (
             (enabled("endfield.master"), "/终末地 绑定  群聊或好友私聊扫码，每个 QQ 绑定一个角色"),
-            (enabled("endfield.master"), "/ef 帮助  查看账号、探索、挑战、收藏和公告指令"),
+            (enabled("endfield.master"), "/ef 帮助  查看账号、抽卡、探索、挑战、收藏和公告指令"),
         ),
     )
 
