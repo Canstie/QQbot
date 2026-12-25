@@ -36,9 +36,17 @@ def _make_client(proxy: str) -> httpx.AsyncClient:
     )
 
 
-def build_sign(token: str, path: str, query: str, cred: str, uid: str = "") -> dict:
-    ts = str(int(time.time()))
-    profile = {"platform": "1", "timestamp": ts, "dId": "", "vName": SIGN_VERSION}
+def build_sign(
+    token: str, path: str, query: str, cred: str, uid: str = "", *, web_timestamp: int | None = None
+) -> dict:
+    web = web_timestamp is not None
+    ts = str(web_timestamp if web else int(time.time()))
+    profile = {
+        "platform": "3" if web else "1",
+        "timestamp": ts,
+        "dId": "",
+        "vName": "1.0.0" if web else SIGN_VERSION,
+    }
     payload = path + query + ts + json.dumps(profile, separators=(",", ":"))
     key = token.encode("utf-8") if token else b"\x00"
     signed = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).digest()
@@ -51,7 +59,16 @@ def build_sign(token: str, path: str, query: str, cred: str, uid: str = "") -> d
         "Accept-Encoding": "gzip",
         "Connection": "close",
     }
-    if token:
+    if web:
+        headers.update(
+            {
+                "Origin": "https://game.skland.com",
+                "Referer": "https://game.skland.com/",
+                "sk-language": "zh-cn",
+                "User-Agent": WEB_UA,
+            }
+        )
+    elif token:
         headers["token"] = token
     if uid:
         headers["sk-game-role"] = f"1_{uid}_0"
@@ -238,6 +255,11 @@ async def qr_poll(scan_id: str, proxy: str = "") -> str:
 
 async def qr_finish(scan_code: str, proxy: str = "") -> dict:
     """scanCode → 鹰角 token → 森空岛 cred。"""
+    return await authorize(await exchange_scan(scan_code, proxy), proxy)
+
+
+async def exchange_scan(scan_code: str, proxy: str = "") -> str:
+    """仅在扫码绑定过程中换取鹰角账号授权。"""
     client = _make_client(proxy)
     try:
         # 1) token_by_scan_code
@@ -249,8 +271,14 @@ async def qr_finish(scan_code: str, proxy: str = "") -> dict:
         payload = resp.json()
         if payload.get("status") != 0 or not (payload.get("data") or {}).get("token"):
             raise SklandError(f"扫码登录失败: {payload.get('msg')}")
-        hg_token = payload["data"]["token"]
+        return payload["data"]["token"]
+    finally:
+        await client.aclose()
 
+
+async def authorize(hg_token: str, proxy: str = "") -> dict:
+    client = _make_client(proxy)
+    try:
         # 2) OAuth code
         resp = await client.post(
             PASSPORT + "/user/oauth2/v2/grant",
